@@ -1,0 +1,35 @@
+ODOD = {'N': np.zeros([len(S), len(S), len(T)]).astype(int),
+            'd': np.zeros([len(S), len(S), len(T), 200]).astype(int)}
+    U = np.zeros([len(S), len(S), len(T)])
+    SIGMA = np.zeros([len(S), len(S), len(T)])
+    ODs = []
+    OD = np.zeros([len(S), len(S), len(T)])
+    for i in range(len(T)):
+        OD[:, :, i] = pd.read_excel('实验数据\ODT_ub.xlsx', sheet_name='{}'.format(i), header=None) * param_B
+        OD[:, :, i] = np.round(OD[:, :, i]).astype(int)
+    ODs.append(OD)
+
+    OD1 = np.zeros([len(S), len(S), len(T)])
+    for i in range(len(T)):
+        OD1[:, :, i] = pd.read_excel('实验数据\ODT_lb.xlsx', sheet_name='{}'.format(i), header=None) * param_B
+        OD1[:, :, i] = np.round(OD[:, :, i]).astype(int)
+    ODs.append(OD1)
+
+    for i in S:
+        for j in S:
+            if j != i:
+                for t in T:
+                    odmax = max(ODs[0][i, j, t], ODs[1][i, j, t])
+                    odmin = min(ODs[0][i, j, t], ODs[1][i, j, t])
+                    odmax = np.ceil(odmax)
+                    odmin = np.ceil(odmin)
+                    ODOD['N'][i, j, t] = odmax - odmin + 1
+                    for n in range(ODOD['N'][i, j, t]):
+                        ODOD['d'][i, j, t, n] = odmin + n
+                    U[i, j, t] = np.mean([ODs[0][i, j, t], ODs[1][i, j, t]])
+                    SIGMA[i, j, t] = np.var([ODs[0][i, j, t], ODs[1][i, j, t]], ddof=0)
+
+    np.save('OD\OD_B\OD_U for read.npy', U)
+    np.save('OD\OD_B\OD_SIGMA for read.npy', SIGMA)
+    np.save('OD\OD_B\OD_N for read.npy', ODOD['N'])
+    np.save('OD\OD_B\OD_d for read.npy', ODOD['d'])

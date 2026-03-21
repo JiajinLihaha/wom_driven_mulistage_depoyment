@@ -1,0 +1,403 @@
+"C:\Users\Admin\Desktop\code for new\venv\Scripts\python.exe" "C:\Users\Admin\Desktop\code for new\main.py" 
+场景1
+C:\Users\Admin\Desktop\code for new\BPSmodel.py:10: RuntimeWarning: invalid value encountered in scalar divide
+  error[u+1,v+1] = ((np.log(U[v])-np.log(U[u]))/(U[v]-U[u]))*(U[v]+U[u])-1-((np.log(U[v])-np.log(U[u]))**2)/((U[v]-U[u])**2)*U[v]*U[u]
+目标函数值： 79223.7235352496
+求解时间： 1062.7069997787476
+场景2
+C:\Users\Admin\Desktop\code for new\BPSmodel.py:10: RuntimeWarning: invalid value encountered in scalar divide
+  error[u+1,v+1] = ((np.log(U[v])-np.log(U[u]))/(U[v]-U[u]))*(U[v]+U[u])-1-((np.log(U[v])-np.log(U[u]))**2)/((U[v]-U[u])**2)*U[v]*U[u]
+目标函数值： 82076.62694764539
+求解时间： 121.12899994850159
+场景3
+C:\Users\Admin\Desktop\code for new\BPSmodel.py:10: RuntimeWarning: invalid value encountered in scalar divide
+  error[u+1,v+1] = ((np.log(U[v])-np.log(U[u]))/(U[v]-U[u]))*(U[v]+U[u])-1-((np.log(U[v])-np.log(U[u]))**2)/((U[v]-U[u])**2)*U[v]*U[u]
+目标函数值： 84930.44832195152
+求解时间： 456.625
+场景4
+C:\Users\Admin\Desktop\code for new\BPSmodel.py:10: RuntimeWarning: invalid value encountered in scalar divide
+  error[u+1,v+1] = ((np.log(U[v])-np.log(U[u]))/(U[v]-U[u]))*(U[v]+U[u])-1-((np.log(U[v])-np.log(U[u]))**2)/((U[v]-U[u])**2)*U[v]*U[u]
+目标函数值： 87778.27082809678
+求解时间： 114.69000005722046
+场景5
+C:\Users\Admin\Desktop\code for new\BPSmodel.py:10: RuntimeWarning: invalid value encountered in scalar divide
+  error[u+1,v+1] = ((np.log(U[v])-np.log(U[u]))/(U[v]-U[u]))*(U[v]+U[u])-1-((np.log(U[v])-np.log(U[u]))**2)/((U[v]-U[u])**2)*U[v]*U[u]
+目标函数值： 90638.97979257745
+求解时间： 116.50399994850159
+场景6
+C:\Users\Admin\Desktop\code for new\BPSmodel.py:10: RuntimeWarning: invalid value encountered in scalar divide
+  error[u+1,v+1] = ((np.log(U[v])-np.log(U[u]))/(U[v]-U[u]))*(U[v]+U[u])-1-((np.log(U[v])-np.log(U[u]))**2)/((U[v]-U[u])**2)*U[v]*U[u]
+目标函数值： 93471.82151523395
+求解时间： 122.57299995422363
+场景7
+C:\Users\Admin\Desktop\code for new\BPSmodel.py:10: RuntimeWarning: invalid value encountered in scalar divide
+  error[u+1,v+1] = ((np.log(U[v])-np.log(U[u]))/(U[v]-U[u]))*(U[v]+U[u])-1-((np.log(U[v])-np.log(U[u]))**2)/((U[v]-U[u])**2)*U[v]*U[u]
+目标函数值： 96335.36399775144
+求解时间： 271.11300015449524
+场景8
+C:\Users\Admin\Desktop\code for new\BPSmodel.py:10: RuntimeWarning: invalid value encountered in scalar divide
+  error[u+1,v+1] = ((np.log(U[v])-np.log(U[u]))/(U[v]-U[u]))*(U[v]+U[u])-1-((np.log(U[v])-np.log(U[u]))**2)/((U[v]-U[u])**2)*U[v]*U[u]
+目标函数值： 99199.26078141532
+求解时间： 131.39100003242493
+场景9
+C:\Users\Admin\Desktop\code for new\BPSmodel.py:10: RuntimeWarning: invalid value encountered in scalar divide
+  error[u+1,v+1] = ((np.log(U[v])-np.log(U[u]))/(U[v]-U[u]))*(U[v]+U[u])-1-((np.log(U[v])-np.log(U[u]))**2)/((U[v]-U[u])**2)*U[v]*U[u]
+目标函数值： 102063.5107774217
+求解时间： 227.37199997901917
+场景10
+C:\Users\Admin\Desktop\code for new\BPSmodel.py:10: RuntimeWarning: invalid value encountered in scalar divide
+  error[u+1,v+1] = ((np.log(U[v])-np.log(U[u]))/(U[v]-U[u]))*(U[v]+U[u])-1-((np.log(U[v])-np.log(U[u]))**2)/((U[v]-U[u])**2)*U[v]*U[u]
+目标函数值： 104928.02959542602
+求解时间： 138.02500009536743
+场景11
+C:\Users\Admin\Desktop\code for new\BPSmodel.py:10: RuntimeWarning: invalid value encountered in scalar divide
+  error[u+1,v+1] = ((np.log(U[v])-np.log(U[u]))/(U[v]-U[u]))*(U[v]+U[u])-1-((np.log(U[v])-np.log(U[u]))**2)/((U[v]-U[u])**2)*U[v]*U[u]
+目标函数值： 107794.53249943619
+求解时间： 3606.9800000190735
+场景12
+C:\Users\Admin\Desktop\code for new\BPSmodel.py:10: RuntimeWarning: invalid value encountered in scalar divide
+  error[u+1,v+1] = ((np.log(U[v])-np.log(U[u]))/(U[v]-U[u]))*(U[v]+U[u])-1-((np.log(U[v])-np.log(U[u]))**2)/((U[v]-U[u])**2)*U[v]*U[u]
+目标函数值： 110041.25367448793
+求解时间： 128.21399998664856
+场景13
+C:\Users\Admin\Desktop\code for new\BPSmodel.py:10: RuntimeWarning: invalid value encountered in scalar divide
+  error[u+1,v+1] = ((np.log(U[v])-np.log(U[u]))/(U[v]-U[u]))*(U[v]+U[u])-1-((np.log(U[v])-np.log(U[u]))**2)/((U[v]-U[u])**2)*U[v]*U[u]
+目标函数值： 112904.96317344668
+求解时间： 278.34500002861023
+场景14
+C:\Users\Admin\Desktop\code for new\BPSmodel.py:10: RuntimeWarning: invalid value encountered in scalar divide
+  error[u+1,v+1] = ((np.log(U[v])-np.log(U[u]))/(U[v]-U[u]))*(U[v]+U[u])-1-((np.log(U[v])-np.log(U[u]))**2)/((U[v]-U[u])**2)*U[v]*U[u]
+目标函数值： 115769.21317304678
+求解时间： 223.6010000705719
+场景15
+C:\Users\Admin\Desktop\code for new\BPSmodel.py:10: RuntimeWarning: invalid value encountered in scalar divide
+  error[u+1,v+1] = ((np.log(U[v])-np.log(U[u]))/(U[v]-U[u]))*(U[v]+U[u])-1-((np.log(U[v])-np.log(U[u]))**2)/((U[v]-U[u])**2)*U[v]*U[u]
+目标函数值： 118632.59148641548
+求解时间： 118.61700010299683
+场景16
+C:\Users\Admin\Desktop\code for new\BPSmodel.py:10: RuntimeWarning: invalid value encountered in scalar divide
+  error[u+1,v+1] = ((np.log(U[v])-np.log(U[u]))/(U[v]-U[u]))*(U[v]+U[u])-1-((np.log(U[v])-np.log(U[u]))**2)/((U[v]-U[u])**2)*U[v]*U[u]
+目标函数值： 121496.7416538804
+求解时间： 247.3989999294281
+场景17
+C:\Users\Admin\Desktop\code for new\BPSmodel.py:10: RuntimeWarning: invalid value encountered in scalar divide
+  error[u+1,v+1] = ((np.log(U[v])-np.log(U[u]))/(U[v]-U[u]))*(U[v]+U[u])-1-((np.log(U[v])-np.log(U[u]))**2)/((U[v]-U[u])**2)*U[v]*U[u]
+目标函数值： 124360.79148481748
+求解时间： 120.54299998283386
+场景18
+C:\Users\Admin\Desktop\code for new\BPSmodel.py:10: RuntimeWarning: invalid value encountered in scalar divide
+  error[u+1,v+1] = ((np.log(U[v])-np.log(U[u]))/(U[v]-U[u]))*(U[v]+U[u])-1-((np.log(U[v])-np.log(U[u]))**2)/((U[v]-U[u])**2)*U[v]*U[u]
+目标函数值： 126646.11157872393
+求解时间： 130.26600003242493
+场景19
+C:\Users\Admin\Desktop\code for new\BPSmodel.py:10: RuntimeWarning: invalid value encountered in scalar divide
+  error[u+1,v+1] = ((np.log(U[v])-np.log(U[u]))/(U[v]-U[u]))*(U[v]+U[u])-1-((np.log(U[v])-np.log(U[u]))**2)/((U[v]-U[u])**2)*U[v]*U[u]
+目标函数值： 129497.11140446985
+求解时间： 110.61700010299683
+场景20
+C:\Users\Admin\Desktop\code for new\BPSmodel.py:10: RuntimeWarning: invalid value encountered in scalar divide
+  error[u+1,v+1] = ((np.log(U[v])-np.log(U[u]))/(U[v]-U[u]))*(U[v]+U[u])-1-((np.log(U[v])-np.log(U[u]))**2)/((U[v]-U[u])**2)*U[v]*U[u]
+目标函数值： 132348.1112338108
+求解时间： 119.05700016021729
+场景21
+C:\Users\Admin\Desktop\code for new\BPSmodel.py:10: RuntimeWarning: invalid value encountered in scalar divide
+  error[u+1,v+1] = ((np.log(U[v])-np.log(U[u]))/(U[v]-U[u]))*(U[v]+U[u])-1-((np.log(U[v])-np.log(U[u]))**2)/((U[v]-U[u])**2)*U[v]*U[u]
+目标函数值： 143157.54471040738
+求解时间： 126.76300001144409
+场景22
+C:\Users\Admin\Desktop\code for new\BPSmodel.py:10: RuntimeWarning: invalid value encountered in scalar divide
+  error[u+1,v+1] = ((np.log(U[v])-np.log(U[u]))/(U[v]-U[u]))*(U[v]+U[u])-1-((np.log(U[v])-np.log(U[u]))**2)/((U[v]-U[u])**2)*U[v]*U[u]
+目标函数值： 84603.7450971236
+求解时间： 116.52600002288818
+场景23
+C:\Users\Admin\Desktop\code for new\BPSmodel.py:10: RuntimeWarning: invalid value encountered in scalar divide
+  error[u+1,v+1] = ((np.log(U[v])-np.log(U[u]))/(U[v]-U[u]))*(U[v]+U[u])-1-((np.log(U[v])-np.log(U[u]))**2)/((U[v]-U[u])**2)*U[v]*U[u]
+目标函数值： 87646.51635019621
+求解时间： 194.34599995613098
+场景24
+C:\Users\Admin\Desktop\code for new\BPSmodel.py:10: RuntimeWarning: invalid value encountered in scalar divide
+  error[u+1,v+1] = ((np.log(U[v])-np.log(U[u]))/(U[v]-U[u]))*(U[v]+U[u])-1-((np.log(U[v])-np.log(U[u]))**2)/((U[v]-U[u])**2)*U[v]*U[u]
+目标函数值： 90689.99762077007
+求解时间： 108.8180000782013
+场景25
+C:\Users\Admin\Desktop\code for new\BPSmodel.py:10: RuntimeWarning: invalid value encountered in scalar divide
+  error[u+1,v+1] = ((np.log(U[v])-np.log(U[u]))/(U[v]-U[u]))*(U[v]+U[u])-1-((np.log(U[v])-np.log(U[u]))**2)/((U[v]-U[u])**2)*U[v]*U[u]
+目标函数值： 93737.96534278386
+求解时间： 209.0090000629425
+场景26
+C:\Users\Admin\Desktop\code for new\BPSmodel.py:10: RuntimeWarning: invalid value encountered in scalar divide
+  error[u+1,v+1] = ((np.log(U[v])-np.log(U[u]))/(U[v]-U[u]))*(U[v]+U[u])-1-((np.log(U[v])-np.log(U[u]))**2)/((U[v]-U[u])**2)*U[v]*U[u]
+目标函数值： 96788.4785782189
+求解时间： 88.18700003623962
+场景27
+C:\Users\Admin\Desktop\code for new\BPSmodel.py:10: RuntimeWarning: invalid value encountered in scalar divide
+  error[u+1,v+1] = ((np.log(U[v])-np.log(U[u]))/(U[v]-U[u]))*(U[v]+U[u])-1-((np.log(U[v])-np.log(U[u]))**2)/((U[v]-U[u])**2)*U[v]*U[u]
+目标函数值： 99840.29209092763
+求解时间： 99.9779999256134
+场景28
+C:\Users\Admin\Desktop\code for new\BPSmodel.py:10: RuntimeWarning: invalid value encountered in scalar divide
+  error[u+1,v+1] = ((np.log(U[v])-np.log(U[u]))/(U[v]-U[u]))*(U[v]+U[u])-1-((np.log(U[v])-np.log(U[u]))**2)/((U[v]-U[u])**2)*U[v]*U[u]
+目标函数值： 102894.98247769893
+求解时间： 106.17999982833862
+场景29
+C:\Users\Admin\Desktop\code for new\BPSmodel.py:10: RuntimeWarning: invalid value encountered in scalar divide
+  error[u+1,v+1] = ((np.log(U[v])-np.log(U[u]))/(U[v]-U[u]))*(U[v]+U[u])-1-((np.log(U[v])-np.log(U[u]))**2)/((U[v]-U[u])**2)*U[v]*U[u]
+目标函数值： 105284.87065068618
+求解时间： 199.1159999370575
+场景30
+C:\Users\Admin\Desktop\code for new\BPSmodel.py:10: RuntimeWarning: invalid value encountered in scalar divide
+  error[u+1,v+1] = ((np.log(U[v])-np.log(U[u]))/(U[v]-U[u]))*(U[v]+U[u])-1-((np.log(U[v])-np.log(U[u]))**2)/((U[v]-U[u])**2)*U[v]*U[u]
+目标函数值： 108322.22065028644
+求解时间： 266.2559998035431
+场景31
+C:\Users\Admin\Desktop\code for new\BPSmodel.py:10: RuntimeWarning: invalid value encountered in scalar divide
+  error[u+1,v+1] = ((np.log(U[v])-np.log(U[u]))/(U[v]-U[u]))*(U[v]+U[u])-1-((np.log(U[v])-np.log(U[u]))**2)/((U[v]-U[u])**2)*U[v]*U[u]
+目标函数值： 111360.12221601649
+求解时间： 333.86500000953674
+场景32
+C:\Users\Admin\Desktop\code for new\BPSmodel.py:10: RuntimeWarning: invalid value encountered in scalar divide
+  error[u+1,v+1] = ((np.log(U[v])-np.log(U[u]))/(U[v]-U[u]))*(U[v]+U[u])-1-((np.log(U[v])-np.log(U[u]))**2)/((U[v]-U[u])**2)*U[v]*U[u]
+目标函数值： 114401.79103282184
+求解时间： 315.12199997901917
+场景33
+C:\Users\Admin\Desktop\code for new\BPSmodel.py:10: RuntimeWarning: invalid value encountered in scalar divide
+  error[u+1,v+1] = ((np.log(U[v])-np.log(U[u]))/(U[v]-U[u]))*(U[v]+U[u])-1-((np.log(U[v])-np.log(U[u]))**2)/((U[v]-U[u])**2)*U[v]*U[u]
+目标函数值： 117367.00985408842
+求解时间： 118.86400008201599
+场景34
+C:\Users\Admin\Desktop\code for new\BPSmodel.py:10: RuntimeWarning: invalid value encountered in scalar divide
+  error[u+1,v+1] = ((np.log(U[v])-np.log(U[u]))/(U[v]-U[u]))*(U[v]+U[u])-1-((np.log(U[v])-np.log(U[u]))**2)/((U[v]-U[u])**2)*U[v]*U[u]
+目标函数值： 120422.81587141522
+求解时间： 117.57099986076355
+场景35
+C:\Users\Admin\Desktop\code for new\BPSmodel.py:10: RuntimeWarning: invalid value encountered in scalar divide
+  error[u+1,v+1] = ((np.log(U[v])-np.log(U[u]))/(U[v]-U[u]))*(U[v]+U[u])-1-((np.log(U[v])-np.log(U[u]))**2)/((U[v]-U[u])**2)*U[v]*U[u]
+目标函数值： 123479.21586502578
+求解时间： 105.82400012016296
+场景36
+C:\Users\Admin\Desktop\code for new\BPSmodel.py:10: RuntimeWarning: invalid value encountered in scalar divide
+  error[u+1,v+1] = ((np.log(U[v])-np.log(U[u]))/(U[v]-U[u]))*(U[v]+U[u])-1-((np.log(U[v])-np.log(U[u]))**2)/((U[v]-U[u])**2)*U[v]*U[u]
+目标函数值： 126535.6660436723
+求解时间： 129.16899991035461
+场景37
+C:\Users\Admin\Desktop\code for new\BPSmodel.py:10: RuntimeWarning: invalid value encountered in scalar divide
+  error[u+1,v+1] = ((np.log(U[v])-np.log(U[u]))/(U[v]-U[u]))*(U[v]+U[u])-1-((np.log(U[v])-np.log(U[u]))**2)/((U[v]-U[u])**2)*U[v]*U[u]
+目标函数值： 129592.0660428733
+求解时间： 124.44600009918213
+场景38
+C:\Users\Admin\Desktop\code for new\BPSmodel.py:10: RuntimeWarning: invalid value encountered in scalar divide
+  error[u+1,v+1] = ((np.log(U[v])-np.log(U[u]))/(U[v]-U[u]))*(U[v]+U[u])-1-((np.log(U[v])-np.log(U[u]))**2)/((U[v]-U[u])**2)*U[v]*U[u]
+目标函数值： 132648.41587021665
+求解时间： 111.97000002861023
+场景39
+C:\Users\Admin\Desktop\code for new\BPSmodel.py:10: RuntimeWarning: invalid value encountered in scalar divide
+  error[u+1,v+1] = ((np.log(U[v])-np.log(U[u]))/(U[v]-U[u]))*(U[v]+U[u])-1-((np.log(U[v])-np.log(U[u]))**2)/((U[v]-U[u])**2)*U[v]*U[u]
+目标函数值： 135704.8660439545
+求解时间： 132.13300013542175
+场景40
+C:\Users\Admin\Desktop\code for new\BPSmodel.py:10: RuntimeWarning: invalid value encountered in scalar divide
+  error[u+1,v+1] = ((np.log(U[v])-np.log(U[u]))/(U[v]-U[u]))*(U[v]+U[u])-1-((np.log(U[v])-np.log(U[u]))**2)/((U[v]-U[u])**2)*U[v]*U[u]
+目标函数值： 138761.21586981748
+求解时间： 112.11500000953674
+场景41
+C:\Users\Admin\Desktop\code for new\BPSmodel.py:10: RuntimeWarning: invalid value encountered in scalar divide
+  error[u+1,v+1] = ((np.log(U[v])-np.log(U[u]))/(U[v]-U[u]))*(U[v]+U[u])-1-((np.log(U[v])-np.log(U[u]))**2)/((U[v]-U[u])**2)*U[v]*U[u]
+目标函数值： 148982.79259205706
+求解时间： 118.29800009727478
+场景42
+C:\Users\Admin\Desktop\code for new\BPSmodel.py:10: RuntimeWarning: invalid value encountered in scalar divide
+  error[u+1,v+1] = ((np.log(U[v])-np.log(U[u]))/(U[v]-U[u]))*(U[v]+U[u])-1-((np.log(U[v])-np.log(U[u]))**2)/((U[v]-U[u])**2)*U[v]*U[u]
+目标函数值： 151809.81683698742
+求解时间： 110.75100016593933
+场景43
+C:\Users\Admin\Desktop\code for new\BPSmodel.py:10: RuntimeWarning: invalid value encountered in scalar divide
+  error[u+1,v+1] = ((np.log(U[v])-np.log(U[u]))/(U[v]-U[u]))*(U[v]+U[u])-1-((np.log(U[v])-np.log(U[u]))**2)/((U[v]-U[u])**2)*U[v]*U[u]
+目标函数值： 88583.71091517762
+求解时间： 110.14499998092651
+场景44
+C:\Users\Admin\Desktop\code for new\BPSmodel.py:10: RuntimeWarning: invalid value encountered in scalar divide
+  error[u+1,v+1] = ((np.log(U[v])-np.log(U[u]))/(U[v]-U[u]))*(U[v]+U[u])-1-((np.log(U[v])-np.log(U[u]))**2)/((U[v]-U[u])**2)*U[v]*U[u]
+目标函数值： 91768.1639818614
+求解时间： 101.62299990653992
+场景45
+C:\Users\Admin\Desktop\code for new\BPSmodel.py:10: RuntimeWarning: invalid value encountered in scalar divide
+  error[u+1,v+1] = ((np.log(U[v])-np.log(U[u]))/(U[v]-U[u]))*(U[v]+U[u])-1-((np.log(U[v])-np.log(U[u]))**2)/((U[v]-U[u])**2)*U[v]*U[u]
+目标函数值： 94954.29039707147
+求解时间： 111.31399989128113
+场景46
+C:\Users\Admin\Desktop\code for new\BPSmodel.py:10: RuntimeWarning: invalid value encountered in scalar divide
+  error[u+1,v+1] = ((np.log(U[v])-np.log(U[u]))/(U[v]-U[u]))*(U[v]+U[u])-1-((np.log(U[v])-np.log(U[u]))**2)/((U[v]-U[u])**2)*U[v]*U[u]
+目标函数值： 98136.36306063045
+求解时间： 98.97000002861023
+场景47
+C:\Users\Admin\Desktop\code for new\BPSmodel.py:10: RuntimeWarning: invalid value encountered in scalar divide
+  error[u+1,v+1] = ((np.log(U[v])-np.log(U[u]))/(U[v]-U[u]))*(U[v]+U[u])-1-((np.log(U[v])-np.log(U[u]))**2)/((U[v]-U[u])**2)*U[v]*U[u]
+目标函数值： 101330.25010018077
+求解时间： 271.654000043869
+场景48
+C:\Users\Admin\Desktop\code for new\BPSmodel.py:10: RuntimeWarning: invalid value encountered in scalar divide
+  error[u+1,v+1] = ((np.log(U[v])-np.log(U[u]))/(U[v]-U[u]))*(U[v]+U[u])-1-((np.log(U[v])-np.log(U[u]))**2)/((U[v]-U[u])**2)*U[v]*U[u]
+目标函数值： 104526.9830621088
+求解时间： 118.93999981880188
+场景49
+C:\Users\Admin\Desktop\code for new\BPSmodel.py:10: RuntimeWarning: invalid value encountered in scalar divide
+  error[u+1,v+1] = ((np.log(U[v])-np.log(U[u]))/(U[v]-U[u]))*(U[v]+U[u])-1-((np.log(U[v])-np.log(U[u]))**2)/((U[v]-U[u])**2)*U[v]*U[u]
+目标函数值： 107727.13557936592
+求解时间： 243.231999874115
+场景50
+C:\Users\Admin\Desktop\code for new\BPSmodel.py:10: RuntimeWarning: invalid value encountered in scalar divide
+  error[u+1,v+1] = ((np.log(U[v])-np.log(U[u]))/(U[v]-U[u]))*(U[v]+U[u])-1-((np.log(U[v])-np.log(U[u]))**2)/((U[v]-U[u])**2)*U[v]*U[u]
+目标函数值： 110927.6855773699
+求解时间： 103.87400007247925
+场景51
+C:\Users\Admin\Desktop\code for new\BPSmodel.py:10: RuntimeWarning: invalid value encountered in scalar divide
+  error[u+1,v+1] = ((np.log(U[v])-np.log(U[u]))/(U[v]-U[u]))*(U[v]+U[u])-1-((np.log(U[v])-np.log(U[u]))**2)/((U[v]-U[u])**2)*U[v]*U[u]
+目标函数值： 114128.3161149042
+求解时间： 120.97200012207031
+场景52
+C:\Users\Admin\Desktop\code for new\BPSmodel.py:10: RuntimeWarning: invalid value encountered in scalar divide
+  error[u+1,v+1] = ((np.log(U[v])-np.log(U[u]))/(U[v]-U[u]))*(U[v]+U[u])-1-((np.log(U[v])-np.log(U[u]))**2)/((U[v]-U[u])**2)*U[v]*U[u]
+目标函数值： 117329.84838323845
+求解时间： 119.02800011634827
+场景53
+C:\Users\Admin\Desktop\code for new\BPSmodel.py:10: RuntimeWarning: invalid value encountered in scalar divide
+  error[u+1,v+1] = ((np.log(U[v])-np.log(U[u]))/(U[v]-U[u]))*(U[v]+U[u])-1-((np.log(U[v])-np.log(U[u]))**2)/((U[v]-U[u])**2)*U[v]*U[u]
+目标函数值： 120534.63666210978
+求解时间： 525.2580001354218
+场景54
+C:\Users\Admin\Desktop\code for new\BPSmodel.py:10: RuntimeWarning: invalid value encountered in scalar divide
+  error[u+1,v+1] = ((np.log(U[v])-np.log(U[u]))/(U[v]-U[u]))*(U[v]+U[u])-1-((np.log(U[v])-np.log(U[u]))**2)/((U[v]-U[u])**2)*U[v]*U[u]
+目标函数值： 123328.05375577192
+求解时间： 116.90899991989136
+场景55
+C:\Users\Admin\Desktop\code for new\BPSmodel.py:10: RuntimeWarning: invalid value encountered in scalar divide
+  error[u+1,v+1] = ((np.log(U[v])-np.log(U[u]))/(U[v]-U[u]))*(U[v]+U[u])-1-((np.log(U[v])-np.log(U[u]))**2)/((U[v]-U[u])**2)*U[v]*U[u]
+目标函数值： 126538.04276511256
+求解时间： 206.96299982070923
+场景56
+C:\Users\Admin\Desktop\code for new\BPSmodel.py:10: RuntimeWarning: invalid value encountered in scalar divide
+  error[u+1,v+1] = ((np.log(U[v])-np.log(U[u]))/(U[v]-U[u]))*(U[v]+U[u])-1-((np.log(U[v])-np.log(U[u]))**2)/((U[v]-U[u])**2)*U[v]*U[u]
+目标函数值： 129748.6427647128
+求解时间： 203.16599988937378
+场景57
+C:\Users\Admin\Desktop\code for new\BPSmodel.py:10: RuntimeWarning: invalid value encountered in scalar divide
+  error[u+1,v+1] = ((np.log(U[v])-np.log(U[u]))/(U[v]-U[u]))*(U[v]+U[u])-1-((np.log(U[v])-np.log(U[u]))**2)/((U[v]-U[u])**2)*U[v]*U[u]
+目标函数值： 132959.14241500845
+求解时间： 104.15200018882751
+场景58
+C:\Users\Admin\Desktop\code for new\BPSmodel.py:10: RuntimeWarning: invalid value encountered in scalar divide
+  error[u+1,v+1] = ((np.log(U[v])-np.log(U[u]))/(U[v]-U[u]))*(U[v]+U[u])-1-((np.log(U[v])-np.log(U[u]))**2)/((U[v]-U[u])**2)*U[v]*U[u]
+目标函数值： 136169.7424201991
+求解时间： 114.7739999294281
+场景59
+C:\Users\Admin\Desktop\code for new\BPSmodel.py:10: RuntimeWarning: invalid value encountered in scalar divide
+  error[u+1,v+1] = ((np.log(U[v])-np.log(U[u]))/(U[v]-U[u]))*(U[v]+U[u])-1-((np.log(U[v])-np.log(U[u]))**2)/((U[v]-U[u])**2)*U[v]*U[u]
+目标函数值： 139380.4427651119
+求解时间： 294.3529999256134
+场景60
+C:\Users\Admin\Desktop\code for new\BPSmodel.py:10: RuntimeWarning: invalid value encountered in scalar divide
+  error[u+1,v+1] = ((np.log(U[v])-np.log(U[u]))/(U[v]-U[u]))*(U[v]+U[u])-1-((np.log(U[v])-np.log(U[u]))**2)/((U[v]-U[u])**2)*U[v]*U[u]
+目标函数值： 142562.84275952214
+求解时间： 112.89199995994568
+场景61
+C:\Users\Admin\Desktop\code for new\BPSmodel.py:10: RuntimeWarning: invalid value encountered in scalar divide
+  error[u+1,v+1] = ((np.log(U[v])-np.log(U[u]))/(U[v]-U[u]))*(U[v]+U[u])-1-((np.log(U[v])-np.log(U[u]))**2)/((U[v]-U[u])**2)*U[v]*U[u]
+目标函数值： 150666.91747978298
+求解时间： 111.31200003623962
+场景62
+C:\Users\Admin\Desktop\code for new\BPSmodel.py:10: RuntimeWarning: invalid value encountered in scalar divide
+  error[u+1,v+1] = ((np.log(U[v])-np.log(U[u]))/(U[v]-U[u]))*(U[v]+U[u])-1-((np.log(U[v])-np.log(U[u]))**2)/((U[v]-U[u])**2)*U[v]*U[u]
+目标函数值： 153987.8176464499
+求解时间： 104.9319999217987
+场景63
+C:\Users\Admin\Desktop\code for new\BPSmodel.py:10: RuntimeWarning: invalid value encountered in scalar divide
+  error[u+1,v+1] = ((np.log(U[v])-np.log(U[u]))/(U[v]-U[u]))*(U[v]+U[u])-1-((np.log(U[v])-np.log(U[u]))**2)/((U[v]-U[u])**2)*U[v]*U[u]
+目标函数值： 157301.09664485237
+求解时间： 113.5090000629425
+场景64
+C:\Users\Admin\Desktop\code for new\BPSmodel.py:10: RuntimeWarning: invalid value encountered in scalar divide
+  error[u+1,v+1] = ((np.log(U[v])-np.log(U[u]))/(U[v]-U[u]))*(U[v]+U[u])-1-((np.log(U[v])-np.log(U[u]))**2)/((U[v]-U[u])**2)*U[v]*U[u]
+目标函数值： 91240.16195118397
+求解时间： 101.34999990463257
+场景65
+C:\Users\Admin\Desktop\code for new\BPSmodel.py:10: RuntimeWarning: invalid value encountered in scalar divide
+  error[u+1,v+1] = ((np.log(U[v])-np.log(U[u]))/(U[v]-U[u]))*(U[v]+U[u])-1-((np.log(U[v])-np.log(U[u]))**2)/((U[v]-U[u])**2)*U[v]*U[u]
+目标函数值： 94522.43393410079
+求解时间： 106.1930000782013
+场景66
+C:\Users\Admin\Desktop\code for new\BPSmodel.py:10: RuntimeWarning: invalid value encountered in scalar divide
+  error[u+1,v+1] = ((np.log(U[v])-np.log(U[u]))/(U[v]-U[u]))*(U[v]+U[u])-1-((np.log(U[v])-np.log(U[u]))**2)/((U[v]-U[u])**2)*U[v]*U[u]
+目标函数值： 97808.25850990058
+求解时间： 96.5329999923706
+场景67
+C:\Users\Admin\Desktop\code for new\BPSmodel.py:10: RuntimeWarning: invalid value encountered in scalar divide
+  error[u+1,v+1] = ((np.log(U[v])-np.log(U[u]))/(U[v]-U[u]))*(U[v]+U[u])-1-((np.log(U[v])-np.log(U[u]))**2)/((U[v]-U[u])**2)*U[v]*U[u]
+目标函数值： 101098.76077201945
+求解时间： 103.53800010681152
+场景68
+C:\Users\Admin\Desktop\code for new\BPSmodel.py:10: RuntimeWarning: invalid value encountered in scalar divide
+  error[u+1,v+1] = ((np.log(U[v])-np.log(U[u]))/(U[v]-U[u]))*(U[v]+U[u])-1-((np.log(U[v])-np.log(U[u]))**2)/((U[v]-U[u])**2)*U[v]*U[u]
+目标函数值： 104391.66012446959
+求解时间： 97.82000017166138
+场景69
+C:\Users\Admin\Desktop\code for new\BPSmodel.py:10: RuntimeWarning: invalid value encountered in scalar divide
+  error[u+1,v+1] = ((np.log(U[v])-np.log(U[u]))/(U[v]-U[u]))*(U[v]+U[u])-1-((np.log(U[v])-np.log(U[u]))**2)/((U[v]-U[u])**2)*U[v]*U[u]
+目标函数值： 107688.48571058185
+求解时间： 104.86699986457825
+场景70
+C:\Users\Admin\Desktop\code for new\BPSmodel.py:10: RuntimeWarning: invalid value encountered in scalar divide
+  error[u+1,v+1] = ((np.log(U[v])-np.log(U[u]))/(U[v]-U[u]))*(U[v]+U[u])-1-((np.log(U[v])-np.log(U[u]))**2)/((U[v]-U[u])**2)*U[v]*U[u]
+目标函数值： 110988.3085221964
+求解时间： 110.41000008583069
+场景71
+C:\Users\Admin\Desktop\code for new\BPSmodel.py:10: RuntimeWarning: invalid value encountered in scalar divide
+  error[u+1,v+1] = ((np.log(U[v])-np.log(U[u]))/(U[v]-U[u]))*(U[v]+U[u])-1-((np.log(U[v])-np.log(U[u]))**2)/((U[v]-U[u])**2)*U[v]*U[u]
+目标函数值： 114288.26107969688
+求解时间： 99.32200002670288
+场景72
+C:\Users\Admin\Desktop\code for new\BPSmodel.py:10: RuntimeWarning: invalid value encountered in scalar divide
+  error[u+1,v+1] = ((np.log(U[v])-np.log(U[u]))/(U[v]-U[u]))*(U[v]+U[u])-1-((np.log(U[v])-np.log(U[u]))**2)/((U[v]-U[u])**2)*U[v]*U[u]
+目标函数值： 117588.46124796041
+求解时间： 116.18799996376038
+场景73
+C:\Users\Admin\Desktop\code for new\BPSmodel.py:10: RuntimeWarning: invalid value encountered in scalar divide
+  error[u+1,v+1] = ((np.log(U[v])-np.log(U[u]))/(U[v]-U[u]))*(U[v]+U[u])-1-((np.log(U[v])-np.log(U[u]))**2)/((U[v]-U[u])**2)*U[v]*U[u]
+目标函数值： 120889.09673303056
+求解时间： 630.1779999732971
+场景74
+C:\Users\Admin\Desktop\code for new\BPSmodel.py:10: RuntimeWarning: invalid value encountered in scalar divide
+  error[u+1,v+1] = ((np.log(U[v])-np.log(U[u]))/(U[v]-U[u]))*(U[v]+U[u])-1-((np.log(U[v])-np.log(U[u]))**2)/((U[v]-U[u])**2)*U[v]*U[u]
+目标函数值： 124192.78723606866
+求解时间： 205.58700013160706
+场景75
+C:\Users\Admin\Desktop\code for new\BPSmodel.py:10: RuntimeWarning: invalid value encountered in scalar divide
+  error[u+1,v+1] = ((np.log(U[v])-np.log(U[u]))/(U[v]-U[u]))*(U[v]+U[u])-1-((np.log(U[v])-np.log(U[u]))**2)/((U[v]-U[u])**2)*U[v]*U[u]
+目标函数值： 127421.65534730023
+求解时间： 125.9539999961853
+场景76
+C:\Users\Admin\Desktop\code for new\BPSmodel.py:10: RuntimeWarning: invalid value encountered in scalar divide
+  error[u+1,v+1] = ((np.log(U[v])-np.log(U[u]))/(U[v]-U[u]))*(U[v]+U[u])-1-((np.log(U[v])-np.log(U[u]))**2)/((U[v]-U[u])**2)*U[v]*U[u]
+目标函数值： 130741.81747778665
+求解时间： 107.33699989318848
+场景77
+C:\Users\Admin\Desktop\code for new\BPSmodel.py:10: RuntimeWarning: invalid value encountered in scalar divide
+  error[u+1,v+1] = ((np.log(U[v])-np.log(U[u]))/(U[v]-U[u]))*(U[v]+U[u])-1-((np.log(U[v])-np.log(U[u]))**2)/((U[v]-U[u])**2)*U[v]*U[u]
+目标函数值： 134062.71764205702
+求解时间： 112.9520001411438
+场景78
+C:\Users\Admin\Desktop\code for new\BPSmodel.py:10: RuntimeWarning: invalid value encountered in scalar divide
+  error[u+1,v+1] = ((np.log(U[v])-np.log(U[u]))/(U[v]-U[u]))*(U[v]+U[u])-1-((np.log(U[v])-np.log(U[u]))**2)/((U[v]-U[u])**2)*U[v]*U[u]
+目标函数值： 137383.51747738748
+求解时间： 118.58899998664856
+场景79
+C:\Users\Admin\Desktop\code for new\BPSmodel.py:10: RuntimeWarning: invalid value encountered in scalar divide
+  error[u+1,v+1] = ((np.log(U[v])-np.log(U[u]))/(U[v]-U[u]))*(U[v]+U[u])-1-((np.log(U[v])-np.log(U[u]))**2)/((U[v]-U[u])**2)*U[v]*U[u]
+目标函数值： 140704.36747858502
+求解时间： 117.7590000629425
+场景80
+C:\Users\Admin\Desktop\code for new\BPSmodel.py:10: RuntimeWarning: invalid value encountered in scalar divide
+  error[u+1,v+1] = ((np.log(U[v])-np.log(U[u]))/(U[v]-U[u]))*(U[v]+U[u])-1-((np.log(U[v])-np.log(U[u]))**2)/((U[v]-U[u])**2)*U[v]*U[u]
+目标函数值： 144025.21747898406
+求解时间： 112.72599983215332
+
+Process finished with exit code 0
