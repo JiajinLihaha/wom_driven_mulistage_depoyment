@@ -5,7 +5,7 @@
 并提供节点入弧/出弧的查询接口。
 """
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from enum import Enum
 from typing import Dict, List, Tuple
 
@@ -40,17 +40,14 @@ class Arc:
 
 class TSEN:
     """
-    Time-Space Expanded Network（时空扩展网络）
+    Time-Space Expanded Network
 
     节点：(区域 i, 时段 t)  +  虚拟 SOURCE / SINK
     弧  ：SERVICE, REBALANCE, WAIT, SOURCE, SINK
     """
 
     def __init__(self, tau: np.ndarray):
-        """
-        Args:
-            tau: 行程时间矩阵，shape = (N, N)，tau[i][j] 为 i→j 的时段数。
-        """
+
         self.tau = tau
         self.arcs: List[Arc] = []
 
@@ -62,7 +59,7 @@ class TSEN:
         self.sink_arcs:      List[int] = []
 
         # 节点 → 入弧/出弧 映射
-        self.in_arcs:  Dict[Tuple[int, int], List[int]] = {}
+        self.in_arcs:  Dict[Tuple[int, int], List[int]] = {}  ####(区域i, 时段t), 弧ID列表
         self.out_arcs: Dict[Tuple[int, int], List[int]] = {}
 
         self._build()
@@ -94,7 +91,7 @@ class TSEN:
     def _add_source_arcs(self, aid: int) -> int:
         """SOURCE → (i, 0)"""
         for i in range(N_REGIONS):
-            arc = Arc(aid, ArcType.SOURCE, i, i, -1, 0)
+            arc = Arc(aid, ArcType.SOURCE, i, i, -1, 0)  ####是否OK
             self.arcs.append(arc)
             self.source_arcs.append(aid)
             self.in_arcs[(i, 0)].append(aid)
@@ -104,7 +101,7 @@ class TSEN:
     def _add_sink_arcs(self, aid: int) -> int:
         """(i, T-1) → SINK"""
         for i in range(N_REGIONS):
-            arc = Arc(aid, ArcType.SINK, i, i, T_PERIODS - 1, -1)
+            arc = Arc(aid, ArcType.SINK, i, i, T_PERIODS - 1, -1)  ####是否OK
             self.arcs.append(arc)
             self.sink_arcs.append(aid)
             self.out_arcs[(i, T_PERIODS - 1)].append(aid)
@@ -122,7 +119,7 @@ class TSEN:
                     continue
                 for t in range(T_PERIODS):
                     t_end = t + travel
-                    if t_end >= T_PERIODS:
+                    if t_end >= T_PERIODS:  ####是否OK
                         continue
 
                     # 服务弧

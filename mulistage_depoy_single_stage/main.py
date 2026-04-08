@@ -26,10 +26,9 @@ def main():
     tsen = TSEN(data["tau"])
     dm = DemandModel(data)
 
-    # First stage (Z=0): Bass and WOM update keep initial values.
+    # First stage (Z=0): Bass diffusion from zero state.
     stage = 0
     dm.compute_bass_diffusion(stage)
-    dm.compute_wom(stage)
 
     # ---------- 输出第一阶段 Bass 扩散 & WOM 初始结果 ----------
     print("\n" + "-" * 60)
@@ -43,8 +42,6 @@ def main():
     print(f"渗透率             : {un_total / m_total * 100:.2f}%" if m_total > 0 else "渗透率             : N/A")
     print(f"WOM 参数           : λ₁={LAMBDA_1}, λ₂={LAMBDA_2}")
     print(f"当前 WOM 值        : {dm.wom:.4f}")
-    print(f"历史服务量记录     : {dm._history_served}")
-    print(f"历史未满足需求记录 : {dm._history_unmet}")
 
     # OD upper bound for stage-1 comes from current penetration level UN.
     od_upper = dm.UN.copy()
@@ -69,12 +66,10 @@ def main():
     total_served = sum(flows[aid] for aid in tsen.service_arcs)
     total_demand = float(np.sum(od))
     total_unmet = max(0.0, total_demand - total_served)
-    dm.update_history(total_served, total_unmet)
 
-    # ---------- 输出第一阶段 WOM 更新结果 ----------
-    # 本阶段完成后，计算本阶段服务表现对 WOM 的增量贡献
-    wom_increment = LAMBDA_1 * total_served - LAMBDA_2 * total_unmet
-    wom_after = dm.wom + wom_increment  # 下一阶段将使用的 WOM 值
+    # WOM 状态转移（公式14）：根据本阶段运营表现更新口碑
+    wom_before = dm.wom
+    dm.update_wom(total_served, total_unmet)
 
     active_prices = prices[od_upper > 1e-9]
     avg_price = float(np.mean(active_prices)) if active_prices.size > 0 else 0.0
@@ -95,17 +90,15 @@ def main():
     print(f"平均价格      : {avg_price:.2f}")
 
     print("\n" + "-" * 60)
-    print("第一阶段 — WOM（口碑）更新结果")
+    print("第一阶段 — WOM（口碑）状态转移结果")
     print("-" * 60)
-    print(f"本阶段求解前 WOM   : {dm.wom:.4f}")
+    print(f"本阶段求解前 WOM   : {wom_before:.4f}")
     print(f"本阶段总服务量     : {total_served:.2f}")
     print(f"本阶段未满足需求   : {total_unmet:.2f}")
     print(f"WOM 正反馈 (λ₁×S)  : {LAMBDA_1 * total_served:.4f}")
     print(f"WOM 负惩罚 (λ₂×U)  : {LAMBDA_2 * total_unmet:.4f}")
-    print(f"WOM 本阶段增量     : {wom_increment:.4f}")
-    print(f"WOM 累计值(下阶段) : {wom_after:.4f}")
-    print(f"历史服务量记录     : {dm._history_served}")
-    print(f"历史未满足需求记录 : {dm._history_unmet}")
+    print(f"WOM 增量           : {dm.wom - wom_before:.4f}")
+    print(f"WOM 累计值(下阶段) : {dm.wom:.4f}")
 
 
 if __name__ == "__main__":
