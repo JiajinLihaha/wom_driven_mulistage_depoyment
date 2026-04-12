@@ -1,9 +1,10 @@
 """
-Gurobi stage-1 MILP with nonlinear reconstruction.
-==================================================
-Implements two linearization blocks from `非线性化重构.md`:
-1. Utility-demand log relation linearization (theta/lambda + tangent envelope)
-2. Price-flow bilinear term linearization (binary expansion + z = p*y)
+Gurobi 单阶段 MILP — MNL Logit 外-内逼近线性化
+=================================================
+基于 Guo et al. (2022) 的外-内逼近（Outer-Inner Approximation）方法，
+实现两个线性化模块：
+  1. MNL 选择概率的 logit 线性化：ln(P) / ln(1-P) 分段逼近
+  2. 收入双线性项 p×x 的二进制展开线性化：z = p·y
 """
 
 from __future__ import annotations
@@ -21,9 +22,10 @@ from config import (
     P_MIN,
     P_MAX,
     GUROBI_TIME_LIMIT,
-    UTILITY_ALPHA_TC,
-    UTILITY_BETA_MT,
-    DEMAND_SIGMA,
+    BETA_1,
+    BETA_2,
+    DELTA,
+    V_O_VAL,
     BPS_POINTS,
     FLOOR_EPSILON,
     MIP_GAP,
@@ -81,10 +83,10 @@ def bps_points(num_points: int) -> tuple[list[float], list[float]]:
     selected = [v]
     while m > 2:
         v = pred[m, v]
-        if v < 0:
-            # Fallback: evenly spaced if DP fails unexpectedly.
-            fallback = np.linspace(0.01, 1.00, num_points)
-            return fallback.tolist(), np.log(fallback).tolist()
+        # if v < 0:
+        #     # Fallback: evenly spaced if DP fails unexpectedly.
+        #     fallback = np.linspace(0.01, 1.00, num_points)
+        #     return fallback.tolist(), np.log(fallback).tolist()
         selected.append(v)
         m -= 1
     selected.append(0)
@@ -95,8 +97,65 @@ def bps_points(num_points: int) -> tuple[list[float], list[float]]:
     return points_x, points_y
 
 
+def _add_ln_oia(
+    mdl: gp.Model,
+    ln_var,
+    input_expr,
+    th: dict,
+    la: dict,
+    px: list[float],
+    py: list[float],
+    M: int,
+    tag: str,      #约束前缀标签 a_ijt 或 h_ijt  即Pijt 或 1-Pijt
+) -> None:
+    """对 ln(input_expr) 添加外-内逼近（Outer-Inner Approx）线性约束。
+
+    外逼近（切线 → 上界）：ln_var ≤ arg/P_m + ln(P_m) - 1
+    内逼近（割线 + SOS2 → 下界）：通过断点凸组合插值逼近。
+    参考：Guo et al. (2022), 公式 (9c)-(9l)。
+
+    Args:
+        ln_var:   代表 ln(input_expr) 的 Gurobi 连续变量
+        input_expr: 对数参数表达式（P 或 1-P），是 Gurobi 线性表达式
+        th:       {m: θ_m} SOS2 插值权重变量（连续 ≥ 0）
+        la:       {m: λ_m} SOS2 段选择二元变量
+        px, py:   断点坐标，py[m] = ln(px[m])
+        M:        断点数量
+        tag:      约束命名前缀
+    """
+    # --- 外逼近：每个断点处的切线提供 ln 的上界 ---
+    for m in range(M):
+        mdl.addConstr(
+            ln_var <= input_expr / px[m] + py[m] - 1.0,
+            name=f"tan_{tag}_{m}",
+        )
+    # --- 内逼近：割线凸组合提供 ln 的下界 ---
+    mdl.addConstr(
+        ln_var >= gp.quicksum(th[m] * py[m] for m in range(M)),
+        name=f"sec_{tag}",
+    )
+    # SOS2 插值：arg = Σ(θ_m · P_m)，Σθ = 1
+    mdl.addConstr(
+        gp.quicksum(th[m] * px[m] for m in range(M)) == input_expr,
+        name=f"s2x_{tag}",
+    )
+    mdl.addConstr(
+        gp.quicksum(th[m] for m in range(M)) == 1.0,
+        name=f"s2s_{tag}",
+    )
+    # SOS2 邻接约束：保证同时最多只有两个相邻 θ 非零
+    mdl.addConstr(
+        gp.quicksum(la[m] for m in range(M - 1)) == 1,
+        name=f"lam_{tag}",
+    )
+    mdl.addConstr(th[0] <= la[0], name=f"adj0_{tag}")
+    for m in range(1, M - 1):
+        mdl.addConstr(th[m] <= la[m - 1] + la[m], name=f"adj_{tag}_{m}")
+    mdl.addConstr(th[M - 1] <= la[M - 2], name=f"adjM_{tag}")
+
+
 class StageOptimizer:
-    """Single-stage MILP optimizer with nonlinear reconstruction."""
+    """单阶段 MILP 优化器（MNL Logit 外-内逼近线性化）。"""
 
     def __init__(self, tsen: TSEN, stage: int, initial_budget: float):
         self.tsen = tsen
@@ -108,14 +167,14 @@ class StageOptimizer:
             raise ValueError("C_V must be positive to bound fleet size by budget.")
         self.fleet_upper_bound = int(math.floor(self.initial_budget / C_V))
 
-    def solve(self, od_upper: np.ndarray) -> dict | None:
-        """
-        Solve first-stage operation profit maximization.
+    def solve(self, od_upper: np.ndarray, wom: float = 0.0) -> dict | None:
+        """求解单阶段运营利润最大化。
 
         Args:
-            od_upper: exogenous OD upper bound matrix OD[i,j,t], shape (N,N,T)
+            od_upper: 外生 OD 上界矩阵 UN[i,j,t]（Bass 扩散得到），shape (N,N,T)
+            wom:      当前阶段的口碑值 WOM_Z^a（公式14），第一阶段默认 0
         Returns:
-            Dict with solution arrays and objective, or None if no feasible solution.
+            包含求解结果的字典，无可行解时返回 None。
         """
         points_x, points_y = bps_points(BPS_POINTS)
         m_points = len(points_x)
@@ -192,17 +251,38 @@ class StageOptimizer:
                 name=f"od_floor_{i}_{j}_{t}",
             )
 
-        # Utility piecewise linearization vars.
-        theta = {}
-        lamda = {}
+        # ---- MNL Logit 线性化辅助变量 ----
+        # LN_a = ln(P)，LN_h = ln(1-P)：Logit 变换的两个对数项
+        LN_a: Dict[ODKey, gp.Var] = {}
+        LN_h: Dict[ODKey, gp.Var] = {}
+        # θ / λ 变量：分别用于 ln(P) 和 ln(1-P) 的 SOS2 分段逼近
+        theta_a = {}   # θ^a：ln(P) 的插值权重
+        lamda_a = {}   # λ^a：ln(P) 的段选择
+        theta_h = {}   # θ^h：ln(1-P) 的插值权重
+        lamda_h = {}   # λ^h：ln(1-P) 的段选择
         for i, j, t in active_keys:
+            key = (i, j, t)
+            LN_a[key] = mdl.addVar(
+                vtype=GRB.CONTINUOUS, lb=-GRB.INFINITY, ub=0.0,
+                name=f"LNa_{i}_{j}_{t}",
+            )
+            LN_h[key] = mdl.addVar(
+                vtype=GRB.CONTINUOUS, lb=-GRB.INFINITY, ub=0.0,
+                name=f"LNh_{i}_{j}_{t}",
+            )
             for m in range(m_points):
-                theta[i, j, t, m] = mdl.addVar(
-                    vtype=GRB.CONTINUOUS, lb=0.0, name=f"theta_{i}_{j}_{t}_{m}"
+                theta_a[i, j, t, m] = mdl.addVar(
+                    vtype=GRB.CONTINUOUS, lb=0.0, name=f"tha_{i}_{j}_{t}_{m}"
+                )
+                theta_h[i, j, t, m] = mdl.addVar(
+                    vtype=GRB.CONTINUOUS, lb=0.0, name=f"thh_{i}_{j}_{t}_{m}"
                 )
             for m in range(m_points - 1):
-                lamda[i, j, t, m] = mdl.addVar(
-                    vtype=GRB.BINARY, name=f"lambda_{i}_{j}_{t}_{m}"
+                lamda_a[i, j, t, m] = mdl.addVar(
+                    vtype=GRB.BINARY, name=f"la_{i}_{j}_{t}_{m}"
+                )
+                lamda_h[i, j, t, m] = mdl.addVar(
+                    vtype=GRB.BINARY, name=f"lh_{i}_{j}_{t}_{m}"
                 )
 
         # Binary decomposition vars for x_M and z = p * y.
@@ -262,60 +342,54 @@ class StageOptimizer:
             if key not in active_set:
                 mdl.addConstr(x[aid] == 0, name=f"inactive_service_{aid}")
 
-        # Demand floor linkage and utility linearization.
+        # ==================== MNL Logit 外-内逼近线性化 ====================
+        # 数学模型公式 (11)-(13) + 论文 Guo et al. (2022) 公式 (8c)-(9l)
+        #
+        # 对每个活跃 OD 对 (i,j,t)：
+        #   P   = od / od_cap              ← 选择本平台的概率
+        #   Q   = 1 - P                    ← 选择竞品的概率
+        #   V_a = β₁·p·τ + β₂·WOM         ← 本平台效用（公式11）
+        #   ln(P) - ln(1-P) = δ(V_a - V_o) ← Logit 连接（公式8c）
+        #   D   = UN · P                   ← 实际需求（公式13）
+        #
+        # ln(P) 和 ln(1-P) 各自用外-内逼近做分段线性化。
+        # ================================================================
         for i, j, t in active_keys:
             key = (i, j, t)
             aid = service_arc_by_key[key]
-            ratio_expr = od[key] / od_cap[key]
+            cap = od_cap[key]
 
-            # TC = p*tau, MT = tau, V = a*TC + b*MT.
-            tc_expr = p[key] * tau_by_key[key]
-            mt_const = tau_by_key[key]
-            utility_expr = UTILITY_ALPHA_TC * tc_expr + UTILITY_BETA_MT * mt_const
-            log_ratio_expr = -DEMAND_SIGMA * utility_expr
+            # P = od/cap（选择概率），Q = 1-P
+            P_expr = od[key] / cap
+            Q_expr = 1.0 - od[key] / cap
 
-            # Tangent upper-envelope constraints.
-            for m in range(m_points):
-                mdl.addConstr(
-                    log_ratio_expr
-                    <= ratio_expr / points_x[m] + points_y[m] - 1.0,
-                    name=f"tangent_{i}_{j}_{t}_{m}",
-                )
+            # 效用函数（公式11）：V_a = β₁·p·τ + β₂·WOM
+            V_a_expr = BETA_1 * p[key] * tau_by_key[key] + BETA_2 * wom
 
-            # Piecewise interpolation + SOS2 adjacency logic.
+            # ---- Logit 连接约束（公式8c）----
+            # ln(P) - ln(1-P) = δ · (V_a - V_o)
             mdl.addConstr(
-                gp.quicksum(theta[i, j, t, m] * points_y[m] for m in range(m_points))
-                <= log_ratio_expr,
-                name=f"theta_y_{i}_{j}_{t}",
-            )
-            mdl.addConstr(
-                gp.quicksum(theta[i, j, t, m] * points_x[m] for m in range(m_points))
-                == ratio_expr,
-                name=f"theta_x_{i}_{j}_{t}",
-            )
-            mdl.addConstr(
-                gp.quicksum(theta[i, j, t, m] for m in range(m_points)) == 1.0,
-                name=f"theta_sum_{i}_{j}_{t}",
-            )
-            mdl.addConstr(
-                gp.quicksum(lamda[i, j, t, m] for m in range(m_points - 1)) == 1,
-                name=f"lambda_sum_{i}_{j}_{t}",
-            )
-            mdl.addConstr(
-                theta[i, j, t, 0] <= lamda[i, j, t, 0],
-                name=f"theta_head_{i}_{j}_{t}",
-            )
-            for m in range(1, m_points - 1):
-                mdl.addConstr(
-                    theta[i, j, t, m] <= lamda[i, j, t, m - 1] + lamda[i, j, t, m],
-                    name=f"theta_mid_{i}_{j}_{t}_{m}",
-                )
-            mdl.addConstr(
-                theta[i, j, t, m_points - 1] <= lamda[i, j, t, m_points - 2],
-                name=f"theta_tail_{i}_{j}_{t}",
+                LN_a[key] - LN_h[key] == DELTA * (V_a_expr - V_O_VAL),
+                name=f"logit_{i}_{j}_{t}",
             )
 
-            # Demand integerization linkage.
+            # ---- 对 ln(P) 做外-内逼近 ----
+            _add_ln_oia(
+                mdl, LN_a[key], P_expr,
+                {m: theta_a[i, j, t, m] for m in range(m_points)},
+                {m: lamda_a[i, j, t, m] for m in range(m_points - 1)},
+                points_x, points_y, m_points, f"a_{i}_{j}_{t}",
+            )
+
+            # ---- 对 ln(1-P) 做外-内逼近（同一组断点）----
+            _add_ln_oia(
+                mdl, LN_h[key], Q_expr,
+                {m: theta_h[i, j, t, m] for m in range(m_points)},
+                {m: lamda_h[i, j, t, m] for m in range(m_points - 1)},
+                points_x, points_y, m_points, f"h_{i}_{j}_{t}",
+            )
+
+            # ---- 需求整数化约束（不变）----
             mdl.addConstr(od_floor[key] <= od[key], name=f"od_floor_lb_{i}_{j}_{t}")
             mdl.addConstr(
                 od[key] <= od_floor[key] + 1.0 - FLOOR_EPSILON,

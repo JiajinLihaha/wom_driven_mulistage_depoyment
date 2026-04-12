@@ -14,10 +14,10 @@ C_A = 2.0               # 车辆单次移动成本 c_a（元/次）
 C_V = 100.0             #### 车队固定持有成本 c_v（元/辆/阶段）
 
 # ==================== MNL 行为参数 ====================
-BETA_1 = -0.5           # 价格敏感系数 β₁（负值：价格↑ → 效用↓）
+BETA_1 = -0.05           # 价格敏感系数 β₁（负值：价格↑ → 效用↓）
 BETA_2 = 0.3            # 口碑敏感系数 β₂
 DELTA = 1.0             # Logit 尺度参数 δ
-V_O_VAL = 1           # 竞品平台初始效用定值 V_o
+V_O_VAL = -1           # 竞品平台初始效用定值 V_o
 
 # ==================== Bass 扩散参数 ====================
 BASS_P = 0.03           # 创新系数 p
@@ -39,18 +39,14 @@ E_GIVE = [0]            # 各阶段外部追加投入 E_give^Z（单阶段无需
 # ==================== 求解参数 ====================
 MAX_ITER = 50           # 迭代线性化最大迭代次数
 CONV_TOL = 1e-4         # 收敛阈值（目标值相对变化）
-GUROBI_TIME_LIMIT = 600 # Gurobi 求解时间限制（秒）
+GUROBI_TIME_LIMIT = 1800 # Gurobi 求解时间限制（秒）
 
-# ==================== 非线性重构参数 ====================
-# 采用非线性化重构中的效用表达：
-#   TC = p * tau,  MT = tau,  V = a*TC + b*MT
-#   od = OD * exp(-sigma * V)
-UTILITY_ALPHA_TC = 0.3
-UTILITY_BETA_MT = 0.5
-DEMAND_SIGMA = 0.1
+# ==================== MNL Logit 线性化参数 ====================
+# 效用、需求的 MNL 参数已在上方「MNL 行为参数」中定义（BETA_1, BETA_2, DELTA, V_O_VAL）。
+# 以下为分段线性逼近（Outer-Inner Approximation）专用参数。
 
-# ln(od / OD) 分段线性化断点数量（BPS）
-BPS_POINTS = 5
+# 分段线性化断点数量（BPS）
+BPS_POINTS = 10
 
 # 需求整数化近似约束精度：od_floor <= od <= od_floor + 1 - eps
 FLOOR_EPSILON = 1e-3

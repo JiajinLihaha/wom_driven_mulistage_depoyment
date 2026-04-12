@@ -51,7 +51,7 @@ def main():
         stage=stage,
         initial_budget=STAGE1_INITIAL_BUDGET,
     )
-    result = optimizer.solve(od_upper=od_upper)
+    result = optimizer.solve(od_upper=od_upper, wom=dm.wom)
 
     if result is None:
         print("✗ 第一阶段模型无可行解")
