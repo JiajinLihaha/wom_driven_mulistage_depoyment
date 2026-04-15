@@ -438,14 +438,16 @@ class StageOptimizer:
 
         # -------------------- Extract solution --------------------
         flows = {aid: x[aid].X for aid in x}
+
         prices = np.full_like(od_upper, P_MIN, dtype=float)
         od_sol = np.zeros_like(od_upper, dtype=float)
         od_floor_sol = np.zeros_like(od_upper, dtype=float)
 
         for i, j, t in active_keys:
-            prices[i, j, t] = p[i, j, t].X
-            od_sol[i, j, t] = od[i, j, t].X
-            od_floor_sol[i, j, t] = od_floor[i, j, t].X
+                    prices[i, j, t] = p[i, j, t].X
+                    od_sol[i, j, t] = od[i, j, t].X
+                    od_floor_sol[i, j, t] = od_floor[i, j, t].X
+
 
         status_map = {
             GRB.OPTIMAL: "OPTIMAL",

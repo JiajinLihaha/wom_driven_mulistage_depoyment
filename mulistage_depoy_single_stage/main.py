@@ -71,8 +71,15 @@ def main():
     wom_before = dm.wom
     dm.update_wom(total_served, total_unmet)
 
-    active_prices = prices[od_upper > 1e-9]
-    avg_price = float(np.mean(active_prices)) if active_prices.size > 0 else 0.0
+    weighted_price_total = 0.0
+    for aid in tsen.service_arcs:
+        served = float(flows[aid])
+        if served <= 1e-9:
+            continue
+        arc = tsen.arcs[aid]
+        weighted_price_total += prices[arc.origin, arc.dest, arc.time_start] * served
+    avg_price = weighted_price_total / total_served if total_served > 1e-9 else 0.0
+
 
     print("\n" + "=" * 60)
     print("第一阶段求解结果")
