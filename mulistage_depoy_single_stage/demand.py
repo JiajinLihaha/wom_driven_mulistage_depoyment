@@ -65,29 +65,3 @@ class DemandModel:
             total_unmet:  本阶段未满足需求量 Σ(D - x_e)
         """
         self.wom = self.wom + LAMBDA_1 * total_served - LAMBDA_2 * total_unmet
-
-    # ======================== MNL 选择 ========================
-
-    def compute_demand(self, prices: np.ndarray, stage: int) -> np.ndarray:
-        """
-        计算需求矩阵 D[i][j][t]。
-
-        Args:
-            prices: 定价数组，shape = (N, N, T)
-            stage:  当前阶段索引（0-based）
-        Returns:
-            D: 需求数组，shape = (N, N, T)，非负。
-        """
-        # 本平台效用  V^a = β₁ · p · τ + β₂ · WOM
-        V_a = BETA_1 * prices * self.tau[:, :, np.newaxis] + BETA_2 * self.wom #####检查下是否OK
-
-        # 竞品效用
-        V_o = V_O_VAL
-
-        # MNL 选择概率
-        diff = DELTA * (V_a - V_o)
-        prob = 1.0 / (1.0 + np.exp(-diff))   # sigmoid 形式
-
-        # 需求 = 渗透量 × 选择概率
-        D = self.UN * prob
-        return np.maximum(D, 0.0)

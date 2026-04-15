@@ -192,14 +192,14 @@ class StageOptimizer:
             service_arc_by_key[(a.origin, a.dest, a.time_start)] = aid
 
         active_keys: list[ODKey] = []
-        od_cap: Dict[ODKey, float] = {}
-        od_cap_int: Dict[ODKey, int] = {}
+        od_cap: Dict[ODKey, float] = {}       #####UNijt
+        od_cap_int: Dict[ODKey, int] = {}     #####ceil(UNijt)
         tau_by_key: Dict[ODKey, float] = {}
 
         for key, aid in service_arc_by_key.items():
             i, j, t = key
             cap = max(0.0, float(od_upper[i, j, t]))
-            if cap <= 1e-9:
+            if cap <= 1e-8:
                 continue
             active_keys.append(key)
             od_cap[key] = cap
@@ -289,7 +289,7 @@ class StageOptimizer:
         bit_weights: Dict[Tuple[int, int, int, int], int] = {}
         bit_index_by_key: Dict[ODKey, list[Tuple[int, int, int, int]]] = {}
         for i, j, t in active_keys:
-            ub_int = od_cap_int[(i, j, t)]
+            ub_int = min(self.fleet_upper_bound, int(math.floor(od_cap[(i, j, t)])))
             n = int(math.floor(math.log2(ub_int + 1)))
             weights = [2**k for k in range(n)]
             last_weight = ub_int - 2**n + 1
@@ -409,7 +409,7 @@ class StageOptimizer:
             )
 
             for idx in bit_ids:
-                mdl.addConstr(z[idx] >= P_MIN * y[idx], name=f"z_lb_{idx}")
+                mdl.addConstr(z[idx] >= P_MIN * y[idx], name=f"z_lb_{idx}")  #####better
                 mdl.addConstr(z[idx] <= P_MAX * y[idx], name=f"z_ub_{idx}")
                 mdl.addConstr(z[idx] <= p[key], name=f"z_pr_{idx}")
                 mdl.addConstr(

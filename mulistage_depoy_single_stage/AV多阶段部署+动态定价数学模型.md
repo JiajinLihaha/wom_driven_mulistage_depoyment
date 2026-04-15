@@ -51,7 +51,7 @@ $$
 > **说明：** 需求覆盖约束，服务弧上的实际流量（接单量）不得超过平台在该时空点的预测需求量。
 
 $$
-\sum_{e \in \mathcal{E}_{v,Z}^{-}} x_e - \sum_{e \in \mathcal{E}_{v,Z}^{+}} x_e = 0, \quad \forall v \in \mathcal{V} \tag{8}
+\sum_{e \in \mathcal{E}_{i,j,Z}^{-}} x_e - \sum_{e \in \mathcal{E}_{i,j,Z}^{+}} x_e = 0, \quad \forall i \in \mathcal{N} , t \in \mathcal{T}, z \in \mathcal{Z} \tag{8}
 $$
 
 > **说明：** 时空流平衡约束，确保每个时空节点 $v$ 的车辆流入量与流出量相等。
