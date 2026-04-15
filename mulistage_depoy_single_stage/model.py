@@ -316,7 +316,7 @@ class StageOptimizer:
             C_V * fleet_size <= self.initial_budget,
             name="stage_budget_cap",
         )
-
+        
         # Source and sink flow totals.
         mdl.addConstr(
             gp.quicksum(x[aid] for aid in self.tsen.source_arcs) == fleet_size,
@@ -424,7 +424,8 @@ class StageOptimizer:
             for key in active_keys
         )
         move_cost = gp.quicksum(
-            C_A * x[aid] for aid in (self.tsen.service_arcs + self.tsen.rebalance_arcs)
+            C_A * (self.tsen.arcs[aid].time_end - self.tsen.arcs[aid].time_start) * x[aid]
+            for aid in self.tsen.rebalance_arcs
         )
         fleet_cost = C_V * fleet_size
 

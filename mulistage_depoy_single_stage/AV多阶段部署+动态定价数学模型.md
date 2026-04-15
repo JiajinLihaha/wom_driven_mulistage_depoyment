@@ -15,7 +15,7 @@ $$
 此部分描述了底层自动驾驶车队的物理流向、收益计算及车队扩张限制：
 
 $$
-E_Z = \sum_{e \in \mathcal{E}_Z^M} (p_{i,j,t,Z} \cdot \tau_{i,j} \cdot x_e) - \sum_{e \in \mathcal{E}_Z^{M,R}} c_a \cdot x_e - c_v \cdot F_Z \quad \forall Z \tag{2}
+E_Z = \sum_{e \in \mathcal{E}_Z^M} (p_{i,j,t,Z} \cdot \tau_{i,j} \cdot x_e) - \sum_{e \in \mathcal{E}_Z^{R}} c_a \cdot x_e - c_v \cdot F_Z \quad \forall Z \tag{2}
 $$
 
 > **说明：** 计算阶段 $Z$ 的运营利润，由订单收入减去车辆移动成本（含调度）及车队固定持有成本组成。
@@ -125,41 +125,3 @@ F_Z, x_e \in \mathbb{N}^+; \quad D_{i,j,t,Z} \ge 0; \quad p_{i,j,t,Z} \in \mathb
 $$
 
 > **说明：** 决策变量的取值范围约束，确保车辆数、流量为正整数，定价和需求为非负实数。
-
-
-
-##  **附1：效用变形**
-
-这段代码是 **多项 Logit 模型 (Multinomial Logit Model, MNL)** 在只有**两个选项**（即“选择你的平台”和“选择其他/竞品”）时的简化数学实现。
-
-这种写法非常巧妙地将复杂的公式转换成了标准的 **Sigmoid 激活函数**。
-
-### 1. 标准 MNL 公式
-
-通常，MNL 模型中选择某个平台 $a$ 的概率计算公式为： $$P_a = \frac{e^{\delta \cdot V_a}}{e^{\delta \cdot V_a} + e^{\delta \cdot V_o}}$$ 其中：
-
-- $V_a$: 是你平台的效用（Utility）。
-- $V_o$: 是竞品或外部选项（Outside option）的效用。
-- $\delta$ (`DELTA`): 是比例参数（Scale parameter），用来调节用户对效用差异的敏感程度。
-
-### 2. 数学推导（为什么变简单了）
-
-为了计算方便，我们把分子分母同时除以 $e^{\delta \cdot V_a}$： $$P_a = \frac{\frac{e^{\delta \cdot V_a}}{e^{\delta \cdot V_a}}}{\frac{e^{\delta \cdot V_a}}{e^{\delta \cdot V_a}} + \frac{e^{\delta \cdot V_o}}{e^{\delta \cdot V_a}}}$$ $$P_a = \frac{1}{1 + e^{\delta \cdot V_o - \delta \cdot V_a}}$$ $$P_a = \frac{1}{1 + e^{-\delta(V_a - V_o)}}$$
-
-这就是你在代码中看到的：
-
-1. `diff = DELTA * (V_a - V_o)`：计算效用差。
-2. `prob = 1.0 / (1.0 + np.exp(-diff))`：计算最终概率。
-
-### 3. 为什这样写？（三个核心优点）
-
-1. **数值稳定性（Numerical Stability）**： 直接计算 $e^{\delta \cdot V_a}$ 非常危险。如果 $V_a$ 的值很大（比如 1000），$e^{1000}$ 会导致计算机算力溢出（Overflow），得到 `inf`。 而使用 `1 / (1 + exp(-diff))` 的形式，当 `diff` 很大时，`exp(-diff)` 会趋近于 0，结果趋近于 1，不会溢出报错。
-2. **计算效率**： 原本需要计算两次指数函数（$e^{V_a}$ 和 $e^{V_o}$），现在只需要计算一次（$e^{-diff}$），在处理大规模矩阵（如你的 $N \times N \times T$）时，速度更快。
-3. **Sigmoid 形式的直观意义**： 这在机器学习中也叫 Logistic 函数。它保证了：
-   - 如果 $V_a > V_o$，概率大于 0.5。
-   - 如果 $V_a \gg V_o$，概率逼近 1。
-   - 如果 $V_a = V_o$，概率恰好是 0.5。
-
-### 总结
-
-你这段代码是 **“二选一模型”的高端写法**。它不仅在数学上等价于经典的 MNL 模型，而且更健壮、运行更快，能完美模拟消费者在“你的平台”和“其他选项”之间的权衡。

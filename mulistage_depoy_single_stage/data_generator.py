@@ -27,7 +27,7 @@ def generate_dummy_data(save_path: str = DATA_PATH, seed: int = 42) -> dict:
     tau = rng.integers(1, 4, size=(N_REGIONS, N_REGIONS))
 
     # 市场总容量 M[i][j][t]
-    M = rng.integers(0, 51, size=(N_REGIONS, N_REGIONS, T_PERIODS))
+    M = rng.integers(0, 151, size=(N_REGIONS, N_REGIONS, T_PERIODS))
 
     # 对角线 OD（i == j）置零：同区域无需求
     for i in range(N_REGIONS):
