@@ -21,7 +21,7 @@ from model import bps_points
 0
 # ---------- 参数 ----------
 M_RANGE = range(3, 16)         # 待测试的断点数范围
-KNEE_RATIO = 0.1               # 拐点阈值：相邻误差降幅 < 10% 时停止
+KNEE_RATIO = 0.2               # 拐点阈值：相邻误差降幅 < 20% 时停止
 
 
 def segment_error(px: list[float], py: list[float]) -> float:

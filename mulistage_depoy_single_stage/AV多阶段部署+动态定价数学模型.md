@@ -27,7 +27,7 @@ $$
 > **说明：** 阶段起始约束，要求时空网络源点流出的总车辆数等于该阶段部署的车队总规模 $F_Z$。
 
 $$
-B_Z = (B_{Z-1} - c_v \Delta F_{Z-1}) + E_{Z-1} + E_{give}^Z, \quad \forall Z \in \{2,3,4\}, \quad B_1 = E_{give}^1 \tag{4}
+B_Z = (B_{Z-1} - c_v \Delta F_{Z-1}) + E_{Z-1}*30 + E_{give}^Z, \quad \forall Z \in \{2,3,4\}, \quad B_1 = E_{give}^1 \tag{4}
 $$
 
 > **说明：** 资金状态转移方程。$B_Z$ 表示第 $Z$ 阶段初的可用总资金：$(B_{Z-1} - c_v \Delta F_{Z-1})$ 为上一阶段的资金剩余，$E_{Z-1}$ 为上一阶段的运营盈利，$E_{give}^Z$ 为本阶段新增外部投资。初始条件 $B_1 = E_{give}^1$。
@@ -75,7 +75,7 @@ $$
 此部分刻画了用户行为对定价和口碑的微观响应：
 
 $$
-V_{i,j,t,Z}^a = \beta_1 p_{i,j,t,Z} \cdot \tau_{i,j} + \beta_2 WOM_Z^a \tag{11}
+V_{i,j,t,Z}^a = \beta_1 p_{i,j,t,Z} \cdot \tau_{i,j} + \beta_2 WOM_Z^a  \tag{11}
 $$
 
 > **说明：** 本平台 AV 服务的确定性效用函数，由行程总价（单价$\times$时长）和平台口碑共同决定。

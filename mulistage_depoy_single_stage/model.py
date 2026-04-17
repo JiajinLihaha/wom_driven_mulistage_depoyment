@@ -157,15 +157,24 @@ def _add_ln_oia(
 class StageOptimizer:
     """单阶段 MILP 优化器（MNL Logit 外-内逼近线性化）。"""
 
-    def __init__(self, tsen: TSEN, stage: int, initial_budget: float):
+    # 每阶段最大新增车辆数上限（防止 fleet_upper_bound 过大导致二进制展开膨胀）
+    MAX_DELTA_FLEET = 200
+    # 活跃 OD 最低需求阈值（低于此值的 OD 不参与优化，减少问题规模）
+    OD_ACTIVE_THRESHOLD = 0.5
+
+    def __init__(self, tsen: TSEN, stage: int, initial_budget: float, prev_fleet: int = 0):
         self.tsen = tsen
         self.stage = stage
         self.initial_budget = float(initial_budget)
+        self.prev_fleet = prev_fleet
         if self.initial_budget < 0:
             raise ValueError("Initial budget must be non-negative.")
         if C_V <= 0:
             raise ValueError("C_V must be positive to bound fleet size by budget.")
-        self.fleet_upper_bound = int(math.floor(self.initial_budget / C_V))
+        # 收紧 fleet_upper_bound：取「预算能买的」和「合理增长上限」的较小值
+        budget_ub = int(math.floor(self.initial_budget / C_V))
+        growth_ub = self.prev_fleet + self.MAX_DELTA_FLEET
+        self.fleet_upper_bound = min(budget_ub, growth_ub)
 
     def solve(self, od_upper: np.ndarray, wom: float = 0.0) -> dict | None:
         """求解单阶段运营利润最大化。
@@ -183,7 +192,11 @@ class StageOptimizer:
         mdl.setParam("OutputFlag", 0)
         mdl.setParam("TimeLimit", GUROBI_TIME_LIMIT)
         mdl.setParam("MIPGap", MIP_GAP)
-        mdl.setParam("MIPFocus", 1)
+        mdl.setParam("MIPFocus", 2)
+        mdl.setParam("Heuristics", 0.3)   # 增加启发式搜索比例
+        mdl.setParam("Cuts", 2)           # 更激进的割平面
+        mdl.setParam("Threads", 0)        # 使用所有 CPU 核心
+        mdl.setParam("Presolve", 2)        # 更激进的预处理
 
         # -------------------- Index preparation --------------------
         service_arc_by_key: Dict[ODKey, int] = {}
@@ -199,7 +212,7 @@ class StageOptimizer:
         for key, aid in service_arc_by_key.items():
             i, j, t = key
             cap = max(0.0, float(od_upper[i, j, t]))
-            if cap <= 1e-8:
+            if cap <= self.OD_ACTIVE_THRESHOLD:
                 continue
             active_keys.append(key)
             od_cap[key] = cap
@@ -211,7 +224,7 @@ class StageOptimizer:
         # -------------------- Variables --------------------
         fleet_size = mdl.addVar(
             vtype=GRB.INTEGER,
-            lb=0,
+            lb=self.prev_fleet,
             ub=self.fleet_upper_bound,
             name=f"fleet_size_{self.stage}",
         )
@@ -432,6 +445,13 @@ class StageOptimizer:
         mdl.setObjective(revenue - move_cost - fleet_cost, GRB.MAXIMIZE)
 
         # -------------------- Solve --------------------
+        mdl.update()
+        n_vars = mdl.NumVars
+        n_bin = mdl.NumBinVars
+        n_int = mdl.NumIntVars
+        n_constrs = mdl.NumConstrs
+        print(f"  [模型规模] 变量={n_vars} (二进制={n_bin}, 整数={n_int}), "
+              f"约束={n_constrs}, fleet_ub={self.fleet_upper_bound}")
         mdl.optimize()
         if mdl.SolCount == 0:
             return None
@@ -444,9 +464,9 @@ class StageOptimizer:
         od_floor_sol = np.zeros_like(od_upper, dtype=float)
 
         for i, j, t in active_keys:
-                    prices[i, j, t] = p[i, j, t].X
-                    od_sol[i, j, t] = od[i, j, t].X
-                    od_floor_sol[i, j, t] = od_floor[i, j, t].X
+            prices[i, j, t] = p[i, j, t].X
+            od_sol[i, j, t] = od[i, j, t].X
+            od_floor_sol[i, j, t] = od_floor[i, j, t].X
 
 
         status_map = {
