@@ -3,7 +3,7 @@ Gurobi 单阶段 MILP — MNL Logit 外-内逼近线性化
 =================================================
 基于 Guo et al. (2022) 的外-内逼近（Outer-Inner Approximation）方法，
 实现两个线性化模块：
-  1. MNL 选择概率的 logit 线性化：ln(P) / ln(1-P) 分段逼近
+  1. MNL 选择概率的 logit 线性化：仅 ln(P) 分段逼近
   2. 收入双线性项 p×x 的二进制展开线性化：z = p·y
 """
 
@@ -25,7 +25,6 @@ from config import (
     BETA_1,
     BETA_2,
     DELTA,
-    V_O_VAL,
     BPS_POINTS,
     FLOOR_EPSILON,
     MIP_GAP,
@@ -265,37 +264,24 @@ class StageOptimizer:
             )
 
         # ---- MNL Logit 线性化辅助变量 ----
-        # LN_a = ln(P)，LN_h = ln(1-P)：Logit 变换的两个对数项
+        # LN_a = ln(P)：仅保留本平台选择概率对数项
         LN_a: Dict[ODKey, gp.Var] = {}
-        LN_h: Dict[ODKey, gp.Var] = {}
-        # θ / λ 变量：分别用于 ln(P) 和 ln(1-P) 的 SOS2 分段逼近
+        # θ / λ 变量：用于 ln(P) 的 SOS2 分段逼近
         theta_a = {}   # θ^a：ln(P) 的插值权重
         lamda_a = {}   # λ^a：ln(P) 的段选择
-        theta_h = {}   # θ^h：ln(1-P) 的插值权重
-        lamda_h = {}   # λ^h：ln(1-P) 的段选择
         for i, j, t in active_keys:
             key = (i, j, t)
             LN_a[key] = mdl.addVar(
                 vtype=GRB.CONTINUOUS, lb=-GRB.INFINITY, ub=0.0,
                 name=f"LNa_{i}_{j}_{t}",
             )
-            LN_h[key] = mdl.addVar(
-                vtype=GRB.CONTINUOUS, lb=-GRB.INFINITY, ub=0.0,
-                name=f"LNh_{i}_{j}_{t}",
-            )
             for m in range(m_points):
                 theta_a[i, j, t, m] = mdl.addVar(
                     vtype=GRB.CONTINUOUS, lb=0.0, name=f"tha_{i}_{j}_{t}_{m}"
                 )
-                theta_h[i, j, t, m] = mdl.addVar(
-                    vtype=GRB.CONTINUOUS, lb=0.0, name=f"thh_{i}_{j}_{t}_{m}"
-                )
             for m in range(m_points - 1):
                 lamda_a[i, j, t, m] = mdl.addVar(
                     vtype=GRB.BINARY, name=f"la_{i}_{j}_{t}_{m}"
-                )
-                lamda_h[i, j, t, m] = mdl.addVar(
-                    vtype=GRB.BINARY, name=f"lh_{i}_{j}_{t}_{m}"
                 )
 
         # Binary decomposition vars for x_M and z = p * y.
@@ -360,29 +346,27 @@ class StageOptimizer:
         #
         # 对每个活跃 OD 对 (i,j,t)：
         #   P   = od / od_cap              ← 选择本平台的概率
-        #   Q   = 1 - P                    ← 选择竞品的概率
         #   V_a = β₁·p·τ + β₂·WOM         ← 本平台效用（公式11）
-        #   ln(P) - ln(1-P) = δ(V_a - V_o) ← Logit 连接（公式8c）
+        #   ln(P) = δ·V_a                  ← 仅保留分子项后的连接关系
         #   D   = UN · P                   ← 实际需求（公式13）
         #
-        # ln(P) 和 ln(1-P) 各自用外-内逼近做分段线性化。
+        # ln(P) 用外-内逼近做分段线性化。
         # ================================================================
         for i, j, t in active_keys:
             key = (i, j, t)
             aid = service_arc_by_key[key]
             cap = od_cap[key]
 
-            # P = od/cap（选择概率），Q = 1-P
+            # P = od/cap（选择概率）
             P_expr = od[key] / cap
-            Q_expr = 1.0 - od[key] / cap
 
             # 效用函数（公式11）：V_a = β₁·p·τ + β₂·WOM
             V_a_expr = BETA_1 * p[key] * tau_by_key[key] + BETA_2 * wom
 
             # ---- Logit 连接约束（公式8c）----
-            # ln(P) - ln(1-P) = δ · (V_a - V_o)
+            # ln(P) = δ · V_a
             mdl.addConstr(
-                LN_a[key] - LN_h[key] == DELTA * (V_a_expr - V_O_VAL),
+                LN_a[key] == DELTA * V_a_expr,
                 name=f"logit_{i}_{j}_{t}",
             )
 
@@ -392,14 +376,6 @@ class StageOptimizer:
                 {m: theta_a[i, j, t, m] for m in range(m_points)},
                 {m: lamda_a[i, j, t, m] for m in range(m_points - 1)},
                 points_x, points_y, m_points, f"a_{i}_{j}_{t}",
-            )
-
-            # ---- 对 ln(1-P) 做外-内逼近（同一组断点）----
-            _add_ln_oia(
-                mdl, LN_h[key], Q_expr,
-                {m: theta_h[i, j, t, m] for m in range(m_points)},
-                {m: lamda_h[i, j, t, m] for m in range(m_points - 1)},
-                points_x, points_y, m_points, f"h_{i}_{j}_{t}",
             )
 
             # ---- 需求整数化约束（不变）----

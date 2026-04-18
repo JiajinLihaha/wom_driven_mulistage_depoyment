@@ -14,7 +14,6 @@ from config import (
     BETA_1, BETA_2, DELTA,
     BASS_P, BASS_Q,
     LAMBDA_1, LAMBDA_2,
-    V_O_VAL
 )
 
 
