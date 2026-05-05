@@ -288,7 +288,7 @@ class StageOptimizer:
         bit_weights: Dict[Tuple[int, int, int, int], int] = {}
         bit_index_by_key: Dict[ODKey, list[Tuple[int, int, int, int]]] = {}
         for i, j, t in active_keys:
-            ub_int = min(self.fleet_upper_bound, int(math.floor(od_cap[(i, j, t)])))
+            ub_int = min(self.fleet_upper_bound, int(math.floor(od_cap[(i, j, t)]))) 
             n = int(math.floor(math.log2(ub_int + 1)))
             weights = [2**k for k in range(n)]
             last_weight = ub_int - 2**n + 1
@@ -307,7 +307,7 @@ class StageOptimizer:
             list(bit_weights.keys()),
             vtype=GRB.CONTINUOUS,
             lb=0.0,
-            name="z",
+            name="z", 
         )
 
         # -------------------- Constraints --------------------

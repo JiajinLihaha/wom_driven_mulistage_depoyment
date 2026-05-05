@@ -45,7 +45,7 @@ def generate_dummy_data(save_path: str = DATA_PATH, seed: int = 42) -> dict:
 def load_data(path: str = DATA_PATH) -> dict:
     """加载已保存的数据文件。"""
     data = np.load(path)
-    return {k: data[k] for k in data.files}
+    return {k: data[k] for k in data.files}   #这里的 data.files 的值就是 ['tau', 'M']
 
 
 if __name__ == "__main__":

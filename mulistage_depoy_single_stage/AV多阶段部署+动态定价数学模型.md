@@ -33,13 +33,13 @@ $$
 > **说明：** 资金状态转移方程。$B_Z$ 表示第 $Z$ 阶段初的可用总资金：$(B_{Z-1} - c_v \Delta F_{Z-1})$ 为上一阶段的资金剩余，$E_{Z-1}$ 为上一阶段的运营盈利，$E_{give}^Z$ 为本阶段新增外部投资。初始条件 $B_1 = E_{give}^1$。
 
 $$
-\Delta F_Z \le \frac{B_Z}{c_v}, \quad \forall Z \in \{1,2,3,4\} \tag{5}
+c_vF_Z≤B_Z \quad|\quad \Delta F_Z \le \frac{B_Z}{c_v}, \quad \forall Z \in \{1,2,3,4\} \tag{5}
 $$
 
 > **说明：** 运力扩张约束，当前阶段新增部署车辆数 $\Delta F_Z$ 受限于当前阶段初的可用总资金 $B_Z$。由于 $\Delta F_Z$ 在变量定义域中已定义为正整数，求解器会自动处理整数约束。
 
 $$
-F_Z = F_{Z-1} + \Delta F_Z, \quad \forall Z \in \{1,2,3,4\}, \quad F_0 = 0 \tag{6}
+ΔF_Z=F_Z−F_{Z−1} \quad | \quad F_Z = F_{Z-1} + \Delta F_Z, \quad \forall Z \in \{1,2,3,4\}, \quad F_0 = 0 \tag{6}
 $$
 
 > **说明：** 车队规模状态转移方程对所有阶段统一适用；当 $Z=1$ 时自动退化为 $F_1 = F_0 + \Delta F_1$，且由初始条件 $F_0=0$ 给出第一阶段基准。
@@ -81,7 +81,7 @@ $$
 > **说明：** 本平台 AV 服务的确定性效用函数，由行程总价（单价$\times$时长）和平台口碑共同决定。
 
 $$
-P_{i,j,t,Z} = \frac{\exp(\delta V_{i,j,t,Z}^a)}{\exp(\delta V_{i,j,t,Z}^a) + \exp(\delta V_{i,j,t,Z}^o)} \tag{12}
+P_{i,j,t,Z} = \exp(\delta V_{i,j,t,Z}^a) \tag{12}
 $$
 
 > **说明：** 采用 Multinomial Logit (MNL) 模型计算用户在竞争环境下的平台选择概率。
