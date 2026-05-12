@@ -13,7 +13,7 @@ N_STAGES = 4            # 阶段数量 Z（多阶段滚动求解）
 C_A = 3.0               # 车辆单位时段移动成本 c_a（元/15分钟时段）
 C_V = 150.0             #### 车队固定持有成本 c_v（元/辆/阶段）
 # ==================== 车队参数 ====================
-E_GIVE = [7500, 5000, 2500, 3000]  # 各阶段外部投入 E_give^Z（元）
+E_GIVE = [15000, 15000, 15000, 15000]  # 各阶段外部投入 E_give^Z（元）
 # ==================== 定价参数 ====================
 P_MIN = 5.0             # 最低单价 P_min（元/时段）
 P_MAX = 15.0             # 最高单价 P_max（元/时段）
@@ -47,3 +47,24 @@ FLOOR_EPSILON = 1e-3
 
 # MIP 终止精度（允许更快给出第一阶段可行解）
 MIP_GAP = 0.01
+
+# ==================== ADP（近似动态规划）参数 ====================
+ADP_ENABLED = True           # 是否启用 ADP（False 则退回贪心模式）
+GAMMA = 0.9                  # 折扣因子 γ
+ALPHA_INIT = 0.5             # 初始学习率 α₀
+ALPHA_DECAY = "harmonic"     # 学习率衰减策略："harmonic" (α₀/n) 或 "fixed"
+N_ADP_ITER = 30              # ADP 外层训练总迭代次数（仅 TRAINING_PHASES 为空时使用）
+C_RESID = 80.0               # 终端车辆残值系数（元/辆），V̄_4 = c_resid · F_4
+
+# PWL 价值函数断点配置
+VF_FLEET_SEGMENTS = 6        # 车队维度分段数 K_F
+VF_WOM_SEGMENTS = 6          # 口碑维度分段数 K_W
+VF_FLEET_RANGE = (0, 400)    # 车队 PWL 断点范围 [F_min, F_max]
+VF_WOM_RANGE = (-3.0, 20.0)  # 口碑 PWL 断点范围 [WOM_min, WOM_max]
+
+# 分阶段训练配置（按顺序执行，每阶段覆盖 Gurobi 参数以加速前期训练）
+TRAINING_PHASES = [
+    {"label": "small",  "n_iter": 5,  "time_limit": 120, "bps": 3, "mip_gap": 0.05},
+    {"label": "medium", "n_iter": 15, "time_limit": 300, "bps": 5, "mip_gap": 0.02},
+    {"label": "final",  "n_iter": 10, "time_limit": 600, "bps": 5, "mip_gap": 0.01},
+]

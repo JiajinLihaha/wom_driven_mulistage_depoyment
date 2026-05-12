@@ -28,12 +28,16 @@ from config import (
     BPS_POINTS,
     FLOOR_EPSILON,
     MIP_GAP,
+    LAMBDA_1,
+    LAMBDA_2,
+    C_RESID,
 )
 from network import TSEN
+from value_function import StageValueFunction
 
 ODKey = Tuple[int, int, int]  # (origin, dest, time)
 
-
+#ANCHOR: 计算 ln(P) 的最佳分段点（固定在 log(0.01)~log(1.00) 区间内）
 def bps_points(num_points: int) -> tuple[list[float], list[float]]:
     """
     Dynamic-programming breakpoint selection on U={0.01,...,1.00}.
@@ -95,7 +99,7 @@ def bps_points(num_points: int) -> tuple[list[float], list[float]]:
     points_y = [float(np.log(x)) for x in points_x]
     return points_x, points_y
 
-
+# ANCHOR: 为 ln(P) 添加外-内逼近（OIA）线性约束
 def _add_ln_oia(
     mdl: gp.Model,
     ln_var,
@@ -161,36 +165,60 @@ class StageOptimizer:
     # 活跃 OD 最低需求阈值（低于此值的 OD 不参与优化，减少问题规模）
     OD_ACTIVE_THRESHOLD = 0.5
 
-    def __init__(self, tsen: TSEN, stage: int, initial_budget: float, prev_fleet: int = 0):
+    def __init__(
+        self,
+        tsen: TSEN,
+        stage: int,
+        initial_budget: float,
+        prev_fleet: int = 0,
+        time_limit: float | None = None,
+        bps_override: int | None = None,
+        mip_gap_override: float | None = None,
+    ):
         self.tsen = tsen
         self.stage = stage
         self.initial_budget = float(initial_budget)
         self.prev_fleet = prev_fleet
+        # ADP 训练阶段可覆盖的 Gurobi 参数
+        self._time_limit = time_limit if time_limit is not None else GUROBI_TIME_LIMIT
+        self._bps = bps_override if bps_override is not None else BPS_POINTS
+        self._mip_gap = mip_gap_override if mip_gap_override is not None else MIP_GAP
         if self.initial_budget < 0:
             raise ValueError("Initial budget must be non-negative.")
         if C_V <= 0:
             raise ValueError("C_V must be positive to bound fleet size by budget.")
-        # 收紧 fleet_upper_bound：取「预算能买的」和「合理增长上限」的较小值
+
+        # TODO: 收紧 fleet_upper_bound：取「预算能买的」和「合理增长上限」的较小值
         budget_ub = int(math.floor(self.initial_budget / C_V))
         growth_ub = self.prev_fleet + self.MAX_DELTA_FLEET
         self.fleet_upper_bound = min(budget_ub, growth_ub)
 
-    def solve(self, od_upper: np.ndarray, wom: float = 0.0) -> dict | None:
-        """求解单阶段运营利润最大化。
+    def solve(
+        self,
+        od_upper: np.ndarray,
+        wom: float = 0.0,
+        stage_vf: StageValueFunction | None = None,
+        gamma: float = 0.9,
+        terminal_resid: bool = False,
+    ) -> dict | None:
+        """求解单阶段运营利润最大化（可选嵌入 ADP 价值函数）。
 
         Args:
-            od_upper: 外生 OD 上界矩阵 UN[i,j,t]（Bass 扩散得到），shape (N,N,T)
-            wom:      当前阶段的口碑值 WOM_Z^a（公式14），第一阶段默认 0
+            od_upper:       外生 OD 上界矩阵 UN[i,j,t]（Bass 扩散得到），shape (N,N,T)
+            wom:            当前阶段的口碑值 WOM_Z^a（公式14），第一阶段默认 0
+            stage_vf:       当前阶段的价值函数（None 则退回贪心模式）
+            gamma:          折扣因子
+            terminal_resid: 若为 True，追加终端残值 C_RESID * F_Z
         Returns:
             包含求解结果的字典，无可行解时返回 None。
         """
-        points_x, points_y = bps_points(BPS_POINTS)
+        points_x, points_y = bps_points(self._bps)
         m_points = len(points_x)
 
         mdl = gp.Model(f"Stage_{self.stage}_MILP")
         mdl.setParam("OutputFlag", 0)
-        mdl.setParam("TimeLimit", GUROBI_TIME_LIMIT)
-        mdl.setParam("MIPGap", MIP_GAP)
+        mdl.setParam("TimeLimit", self._time_limit)
+        mdl.setParam("MIPGap", self._mip_gap)
         mdl.setParam("MIPFocus", 2)
         mdl.setParam("Heuristics", 0.3)   # 增加启发式搜索比例
         mdl.setParam("Cuts", 2)           # 更激进的割平面
@@ -223,7 +251,7 @@ class StageOptimizer:
         # -------------------- Variables --------------------
         fleet_size = mdl.addVar(
             vtype=GRB.INTEGER,
-            lb=self.prev_fleet,
+            lb=0,
             ub=self.fleet_upper_bound,
             name=f"fleet_size_{self.stage}",
         )
@@ -392,6 +420,7 @@ class StageOptimizer:
             aid = service_arc_by_key[key]
             bit_ids = bit_index_by_key[key]
 
+            # TODO: x_decomp 
             mdl.addConstr(
                 x[aid] == gp.quicksum(bit_weights[idx] * y[idx] for idx in bit_ids),
                 name=f"x_decomp_{i}_{j}_{t}",
@@ -406,6 +435,21 @@ class StageOptimizer:
                     name=f"z_link_{idx}",
                 )
 
+        # -------------------- WOM post-decision state (eq.14) --------------------
+        wom_post = mdl.addVar(
+            vtype=GRB.CONTINUOUS, lb=-GRB.INFINITY, name="wom_post"
+        )
+        served_expr = gp.quicksum(
+            x[service_arc_by_key[k]] for k in active_keys
+        )
+        unmet_expr = gp.quicksum(
+            od[k] - x[service_arc_by_key[k]] for k in active_keys
+        )
+        mdl.addConstr(
+            wom_post == wom + LAMBDA_1 * served_expr - LAMBDA_2 * unmet_expr,
+            name="wom_transition",
+        )
+
         # -------------------- Objective --------------------
         revenue = gp.quicksum(
             tau_by_key[key]
@@ -418,7 +462,23 @@ class StageOptimizer:
         )
         fleet_cost = C_V * fleet_size
 
-        mdl.setObjective(revenue - move_cost - fleet_cost, GRB.MAXIMIZE)
+        # TODO: ---- 阶段结束后资金非负约束 ----
+        # budget - C_V * fleet + (revenue - move_cost) >= 0
+        mdl.addConstr(
+            self.initial_budget + revenue - move_cost - fleet_cost >= 0,
+            name="end_budget_non_negative",
+        )
+
+        # ---- ADP value function / terminal residual (optional) ----
+        V_future = 0.0
+        if stage_vf is not None:
+            V_future = stage_vf.add_to_model(
+                mdl, fleet_size, wom_post, gamma, f"vf_s{self.stage}"
+            )
+        elif terminal_resid:
+            V_future = C_RESID * fleet_size
+
+        mdl.setObjective(revenue - move_cost - fleet_cost + V_future, GRB.MAXIMIZE)
 
         # -------------------- Solve --------------------
         mdl.update()
@@ -459,12 +519,25 @@ class StageOptimizer:
         optimal_fleet_size = int(round(fleet_size.X))
         solve_time_sec = float(getattr(mdl, "Runtime", np.nan))
 
+        # WOM post-decision state value
+        wom_post_val = float(wom_post.X)
+        total_served_val = float(served_expr.getValue())
+        total_unmet_val = max(0.0, float(unmet_expr.getValue()))
+
+        # 纯当期运营利润（不含 V_future），用于预算状态转移
+        current_profit = (
+            float(revenue.getValue())
+            - float(move_cost.getValue())
+            - C_V * float(fleet_size.X)
+        )
+
         return {
             "flows": flows,
             "prices": prices,
             "od": od_sol,
             "od_floor": od_floor_sol,
-            "objective": float(mdl.ObjVal),
+            "objective": float(mdl.ObjVal),       # 含 V_future 的完整目标值
+            "current_profit": current_profit,      # 纯当期运营利润 E_Z
             "status": status_text,
             "mip_gap": mip_gap,
             "fleet_size": optimal_fleet_size,
@@ -472,4 +545,8 @@ class StageOptimizer:
             "fleet_upper_bound": self.fleet_upper_bound,
             "solve_time_sec": solve_time_sec,
             "active_od_count": len(active_keys),
+            # ADP state fields
+            "wom_post": wom_post_val,
+            "total_served": total_served_val,
+            "total_unmet": total_unmet_val,
         }

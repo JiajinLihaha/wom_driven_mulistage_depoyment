@@ -1,7 +1,9 @@
 """
 Entry point: multi-stage rolling AEV deployment & dynamic pricing.
 
-按阶段顺序求解，每阶段结束后将 车队规模/WOM/资金/Bass渗透 传递给下一阶段。
+支持两种模式：
+  1. 贪心模式（ADP_ENABLED=False）：逐阶段贪心求解（原始逻辑）
+  2. ADP 模式（ADP_ENABLED=True）：近似动态规划训练 + 策略评估
 """
 
 from __future__ import annotations
@@ -12,6 +14,7 @@ import numpy as np
 from config import (
     N_STAGES, C_V, E_GIVE,
     LAMBDA_1, LAMBDA_2, BASS_P, BASS_Q,
+    ADP_ENABLED,
 )
 from data_generator import generate_dummy_data, load_data, DATA_PATH
 from demand import DemandModel
@@ -19,24 +22,15 @@ from model import StageOptimizer
 from network import TSEN
 
 
-def main():
+def run_greedy(tsen: TSEN, dm: DemandModel):
+    """原始贪心模式：逐阶段求解，每阶段仅最大化当期利润。"""
     print("=" * 60)
-    print(f"AV 多阶段滚动求解（共 {N_STAGES} 阶段）")
+    print(f"AV 多阶段滚动求解 — 贪心模式（共 {N_STAGES} 阶段）")
     print("=" * 60)
 
-    # ==================== 数据加载 ====================
-    if not os.path.exists(DATA_PATH):
-        generate_dummy_data()
-    data = load_data()
+    F_prev = 0
+    budget = float(E_GIVE[0])
 
-    tsen = TSEN(data["tau"])
-    dm = DemandModel(data)
-
-    # ==================== 初始状态 ====================
-    F_prev = 0                     # 上一阶段累计车队规模 F_0 = 0
-    budget = float(E_GIVE[0])      # 第一阶段初始资金 B_1 = E_give^1
-
-    # ==================== 多阶段循环 ====================
     for stage in range(N_STAGES):
         print("\n" + "█" * 60)
         print(f"  第 {stage + 1} / {N_STAGES} 阶段开始求解")
@@ -81,9 +75,9 @@ def main():
         optimal_fleet = result["fleet_size"]   # F_Z（本阶段最优累计车队）
         delta_F = optimal_fleet - F_prev       # ΔF_Z（本阶段新增车辆）
 
-        total_served = sum(flows[aid] for aid in tsen.service_arcs)
+        total_served = result["total_served"]
         total_demand = float(np.sum(od))
-        total_unmet = max(0.0, total_demand - total_served)
+        total_unmet = result["total_unmet"]
 
         # 加权平均价格
         weighted_price_total = 0.0
@@ -114,14 +108,14 @@ def main():
 
         # ---------- 6. WOM 状态转移（公式14）----------
         wom_before = dm.wom
-        dm.update_wom(total_served, total_unmet)
+        dm.wom = result["wom_post"]  # 使用 MILP 内部计算的 WOM
 
         print(f"\n[WOM 口碑状态转移]")
         print(f"  求解前 WOM       : {wom_before:.4f}")
         print(f"  总服务量         : {total_served:.2f}")
         print(f"  未满足需求       : {total_unmet:.2f}")
-        print(f"  WOM 正反馈(λ₁×S) : {LAMBDA_1 * total_served:.4f}")
-        print(f"  WOM 负惩罚(λ₂×U) : {LAMBDA_2 * total_unmet:.4f}")
+        print(f"  WOM 正反馈(L1*S) : {LAMBDA_1 * total_served:.4f}")
+        print(f"  WOM 负惩罚(L2*U) : {LAMBDA_2 * total_unmet:.4f}")
         print(f"  WOM 增量         : {dm.wom - wom_before:.4f}")
         print(f"  WOM 累计值       : {dm.wom:.4f}")
 
@@ -130,12 +124,15 @@ def main():
         if stage < N_STAGES - 1:
             budget_old = budget
             e_give_next = float(E_GIVE[stage + 1]) if (stage + 1) < len(E_GIVE) else 0.0
-            budget = (budget - C_V * delta_F) + obj + e_give_next
+            current_profit = result["current_profit"]
+            # current_profit = revenue - move_cost - C_V*fleet_size，已包含全部车队持有成本
+            # 不需要再额外扣除 C_V * delta_F（否则新增车辆成本会被重复扣除）
+            budget = budget + current_profit + e_give_next
 
             print(f"\n[资金状态转移]")
             print(f"  上阶段资金 B    : {budget_old:.2f}")
             print(f"  车辆购置支出    : {C_V * delta_F:.2f}")
-            print(f"  运营利润 E      : {obj:.2f}")
+            print(f"  运营利润 E      : {current_profit:.2f}")
             print(f"  下阶段新注入    : {e_give_next:.2f}")
             print(f"  下阶段资金 B    : {budget:.2f}")
 
@@ -148,5 +145,44 @@ def main():
     print("█" * 60)
 
 
+def run_adp(tsen: TSEN, dm: DemandModel):
+    """ADP 模式：近似动态规划训练 + 最终策略评估。"""
+    from adp_trainer import ADPTrainer
+
+    print("=" * 60)
+    print(f"AV 多阶段部署 — ADP 训练模式（共 {N_STAGES} 阶段）")
+    print("=" * 60)
+
+    trainer = ADPTrainer(tsen, dm)
+
+    # 1. 贪心初始化
+    trainer.greedy_init()
+
+    # 2. 分阶段训练
+    trainer.train()
+
+    # 3. 最终策略评估
+    trainer.evaluate()
+
+    # 4. 保存结果
+    trainer.save_results()
+
+
+def main():
+    # ==================== 数据加载 ====================
+    if not os.path.exists(DATA_PATH):
+        generate_dummy_data()
+    data = load_data()
+
+    tsen = TSEN(data["tau"])
+    dm = DemandModel(data)
+
+    if ADP_ENABLED:
+        run_adp(tsen, dm)
+    else:
+        run_greedy(tsen, dm)
+
+
 if __name__ == "__main__":
     main()
+
