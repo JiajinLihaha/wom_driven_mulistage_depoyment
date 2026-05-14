@@ -200,6 +200,7 @@ class StageOptimizer:
         stage_vf: StageValueFunction | None = None,
         gamma: float = 0.9,
         terminal_resid: bool = False,
+        fixed_fleet: float | None = None,
     ) -> dict | None:
         """求解单阶段运营利润最大化（可选嵌入 ADP 价值函数）。
 
@@ -209,11 +210,18 @@ class StageOptimizer:
             stage_vf:       当前阶段的价值函数（None 则退回贪心模式）
             gamma:          折扣因子
             terminal_resid: 若为 True，追加终端残值 C_RESID * F_Z
+            fixed_fleet:    若非 None，固定车队规模为此值（用于 MILP 差分探测）
         Returns:
             包含求解结果的字典，无可行解时返回 None。
         """
         points_x, points_y = bps_points(self._bps)
         m_points = len(points_x)
+
+        # 当固定车队时，确保上界足够大
+        if fixed_fleet is not None:
+            fleet_ub_local = max(self.fleet_upper_bound, int(math.ceil(fixed_fleet)))
+        else:
+            fleet_ub_local = self.fleet_upper_bound
 
         mdl = gp.Model(f"Stage_{self.stage}_MILP")
         mdl.setParam("OutputFlag", 0)
@@ -252,16 +260,19 @@ class StageOptimizer:
         fleet_size = mdl.addVar(
             vtype=GRB.INTEGER,
             lb=0,
-            ub=self.fleet_upper_bound,
+            ub=fleet_ub_local,
             name=f"fleet_size_{self.stage}",
         )
+        # 固定车队规模（MILP 差分探测模式）
+        if fixed_fleet is not None:
+            mdl.addConstr(fleet_size == fixed_fleet, name="fleet_fix")
 
         # Arc flow variables.
         x = {
             arc.id: mdl.addVar(
                 vtype=GRB.INTEGER,
                 lb=0,
-                ub=self.fleet_upper_bound,
+                ub=fleet_ub_local,
                 name=f"x_{arc.id}",
             )
             for arc in self.tsen.arcs
@@ -316,7 +327,7 @@ class StageOptimizer:
         bit_weights: Dict[Tuple[int, int, int, int], int] = {}
         bit_index_by_key: Dict[ODKey, list[Tuple[int, int, int, int]]] = {}
         for i, j, t in active_keys:
-            ub_int = min(self.fleet_upper_bound, int(math.floor(od_cap[(i, j, t)]))) 
+            ub_int = min(fleet_ub_local, int(math.floor(od_cap[(i, j, t)]))) 
             n = int(math.floor(math.log2(ub_int + 1)))
             weights = [2**k for k in range(n)]
             last_weight = ub_int - 2**n + 1
@@ -487,7 +498,7 @@ class StageOptimizer:
         n_int = mdl.NumIntVars
         n_constrs = mdl.NumConstrs
         print(f"  [模型规模] 变量={n_vars} (二进制={n_bin}, 整数={n_int}), "
-              f"约束={n_constrs}, fleet_ub={self.fleet_upper_bound}")
+              f"约束={n_constrs}, fleet_ub={fleet_ub_local}")
         mdl.optimize()
         if mdl.SolCount == 0:
             return None
@@ -550,3 +561,243 @@ class StageOptimizer:
             "total_served": total_served_val,
             "total_unmet": total_unmet_val,
         }
+
+    # ==================== LP 松弛求解（用于 VF 初始化） ====================
+
+    def solve_lp_relaxation(
+        self,
+        od_upper: np.ndarray,
+        wom: float = 0.0,
+        fixed_fleet: float | None = None,
+    ) -> float | None:
+        """求解 LP 松弛版本，返回纯当期运营利润目标值。
+
+        所有整数/二进制变量松弛为连续变量，用于快速估计边际价值。
+        不嵌入价值函数或终端残值，仅计算当期运营利润 E_Z。
+
+        Args:
+            od_upper:    外生 OD 上界矩阵 UN[i,j,t]
+            wom:         当前口碑值
+            fixed_fleet: 若非 None，则固定车队规模为此值
+
+        Returns:
+            LP 最优目标值（float），无可行解时返回 None
+        """
+        points_x, points_y = bps_points(self._bps)
+        m_points = len(points_x)
+
+        mdl = gp.Model(f"Stage_{self.stage}_LP_relax")
+        mdl.setParam("OutputFlag", 0)
+        mdl.setParam("TimeLimit", 60)  # LP 不需要太多时间
+
+        # ---- 车队上界：若固定车队则用该值，否则用预算上界 ----
+        if fixed_fleet is not None:
+            fleet_ub = max(int(math.ceil(fixed_fleet)), 0)
+        else:
+            fleet_ub = self.fleet_upper_bound
+
+        # -------------------- 变量（全部 CONTINUOUS） --------------------
+        fleet_size = mdl.addVar(
+            vtype=GRB.CONTINUOUS, lb=0, ub=max(fleet_ub, 1),
+            name="fleet_size",
+        )
+        if fixed_fleet is not None:
+            mdl.addConstr(fleet_size == fixed_fleet, name="fleet_fix")
+
+        # ---- 索引准备 ----
+        service_arc_by_key: Dict[ODKey, int] = {}
+        for aid in self.tsen.service_arcs:
+            a = self.tsen.arcs[aid]
+            service_arc_by_key[(a.origin, a.dest, a.time_start)] = aid
+
+        active_keys: list[ODKey] = []
+        od_cap: Dict[ODKey, float] = {}
+        od_cap_int: Dict[ODKey, int] = {}
+        tau_by_key: Dict[ODKey, float] = {}
+
+        for key, aid in service_arc_by_key.items():
+            i, j, t = key
+            cap = max(0.0, float(od_upper[i, j, t]))
+            if cap <= self.OD_ACTIVE_THRESHOLD:
+                continue
+            active_keys.append(key)
+            od_cap[key] = cap
+            od_cap_int[key] = int(math.ceil(cap))
+            tau_by_key[key] = float(self.tsen.tau[i, j])
+
+        active_set = set(active_keys)
+
+        # ---- 弧流变量（连续） ----
+        x = {
+            arc.id: mdl.addVar(
+                vtype=GRB.CONTINUOUS, lb=0, ub=max(fleet_ub, 1),
+                name=f"x_{arc.id}",
+            )
+            for arc in self.tsen.arcs
+        }
+
+        # ---- 需求-价格变量 ----
+        p = {}
+        od = {}
+        od_floor = {}
+        for i, j, t in active_keys:
+            p[i, j, t] = mdl.addVar(
+                vtype=GRB.CONTINUOUS, lb=P_MIN, ub=P_MAX,
+                name=f"p_{i}_{j}_{t}",
+            )
+            od[i, j, t] = mdl.addVar(
+                vtype=GRB.CONTINUOUS, lb=0.0, ub=od_cap[(i, j, t)],
+                name=f"od_{i}_{j}_{t}",
+            )
+            od_floor[i, j, t] = mdl.addVar(
+                vtype=GRB.CONTINUOUS, lb=0,
+                ub=od_cap_int[(i, j, t)],
+                name=f"od_floor_{i}_{j}_{t}",
+            )
+
+        # ---- MNL Logit 辅助变量（连续） ----
+        LN_a: Dict[ODKey, gp.Var] = {}
+        theta_a = {}
+        lamda_a = {}
+        for i, j, t in active_keys:
+            key = (i, j, t)
+            LN_a[key] = mdl.addVar(
+                vtype=GRB.CONTINUOUS, lb=-GRB.INFINITY, ub=0.0,
+                name=f"LNa_{i}_{j}_{t}",
+            )
+            for m in range(m_points):
+                theta_a[i, j, t, m] = mdl.addVar(
+                    vtype=GRB.CONTINUOUS, lb=0.0,
+                    name=f"tha_{i}_{j}_{t}_{m}",
+                )
+            for m in range(m_points - 1):
+                lamda_a[i, j, t, m] = mdl.addVar(
+                    vtype=GRB.CONTINUOUS, lb=0.0, ub=1.0,
+                    name=f"la_{i}_{j}_{t}_{m}",
+                )
+
+        # ---- 二进制展开变量（松弛为连续） ----
+        bit_weights: Dict[Tuple[int, int, int, int], int] = {}
+        bit_index_by_key: Dict[ODKey, list[Tuple[int, int, int, int]]] = {}
+        for i, j, t in active_keys:
+            ub_int = min(max(fleet_ub, 1), int(math.floor(od_cap[(i, j, t)])))
+            n = int(math.floor(math.log2(max(ub_int, 1) + 1)))
+            weights = [2**k for k in range(n)]
+            last_weight = ub_int - 2**n + 1
+            if last_weight > 0:
+                weights.append(last_weight)
+            if not weights:
+                weights = [1]
+
+            bit_ids = []
+            for k, w in enumerate(weights):
+                idx = (i, j, t, k)
+                bit_weights[idx] = int(w)
+                bit_ids.append(idx)
+            bit_index_by_key[(i, j, t)] = bit_ids
+
+        y = mdl.addVars(
+            list(bit_weights.keys()), vtype=GRB.CONTINUOUS,
+            lb=0.0, ub=1.0, name="y",
+        )
+        z = mdl.addVars(
+            list(bit_weights.keys()), vtype=GRB.CONTINUOUS,
+            lb=0.0, name="z",
+        )
+
+        # -------------------- 约束 --------------------
+        mdl.addConstr(
+            C_V * fleet_size <= self.initial_budget,
+            name="stage_budget_cap",
+        )
+        mdl.addConstr(
+            gp.quicksum(x[aid] for aid in self.tsen.source_arcs) == fleet_size,
+            name="source_flow",
+        )
+        mdl.addConstr(
+            gp.quicksum(x[aid] for aid in self.tsen.sink_arcs) == fleet_size,
+            name="sink_flow",
+        )
+        for (i, t), in_ids in self.tsen.in_arcs.items():
+            out_ids = self.tsen.out_arcs.get((i, t), [])
+            if in_ids or out_ids:
+                mdl.addConstr(
+                    gp.quicksum(x[aid] for aid in in_ids)
+                    == gp.quicksum(x[aid] for aid in out_ids),
+                    name=f"fb_{i}_{t}",
+                )
+        for key, aid in service_arc_by_key.items():
+            if key not in active_set:
+                mdl.addConstr(x[aid] == 0, name=f"inactive_service_{aid}")
+
+        # ---- MNL Logit OIA 约束 ----
+        for i, j, t in active_keys:
+            key = (i, j, t)
+            aid = service_arc_by_key[key]
+            cap = od_cap[key]
+            P_expr = od[key] / cap
+            V_a_expr = BETA_1 * p[key] * tau_by_key[key] + BETA_2 * wom
+            mdl.addConstr(
+                LN_a[key] == DELTA * V_a_expr,
+                name=f"logit_{i}_{j}_{t}",
+            )
+            _add_ln_oia(
+                mdl, LN_a[key], P_expr,
+                {m: theta_a[i, j, t, m] for m in range(m_points)},
+                {m: lamda_a[i, j, t, m] for m in range(m_points - 1)},
+                points_x, points_y, m_points, f"a_{i}_{j}_{t}",
+            )
+            mdl.addConstr(od_floor[key] <= od[key], name=f"od_floor_lb_{i}_{j}_{t}")
+            mdl.addConstr(
+                od[key] <= od_floor[key] + 1.0 - FLOOR_EPSILON,
+                name=f"od_floor_ub_{i}_{j}_{t}",
+            )
+            mdl.addConstr(x[aid] <= od_floor[key], name=f"service_dem_{aid}")
+
+        # ---- z = p*y 线性化约束 ----
+        for i, j, t in active_keys:
+            key = (i, j, t)
+            aid = service_arc_by_key[key]
+            bit_ids = bit_index_by_key[key]
+            mdl.addConstr(
+                x[aid] == gp.quicksum(
+                    bit_weights[idx] * y[idx] for idx in bit_ids
+                ),
+                name=f"x_decomp_{i}_{j}_{t}",
+            )
+            for idx in bit_ids:
+                mdl.addConstr(z[idx] >= P_MIN * y[idx], name=f"z_lb_{idx}")
+                mdl.addConstr(z[idx] <= P_MAX * y[idx], name=f"z_ub_{idx}")
+                mdl.addConstr(z[idx] <= p[key], name=f"z_pr_{idx}")
+                mdl.addConstr(
+                    z[idx] >= p[key] + P_MAX * (y[idx] - 1.0),
+                    name=f"z_link_{idx}",
+                )
+
+        # -------------------- 目标函数（纯运营利润） --------------------
+        revenue = gp.quicksum(
+            tau_by_key[key]
+            * gp.quicksum(
+                bit_weights[idx] * z[idx] for idx in bit_index_by_key[key]
+            )
+            for key in active_keys
+        )
+        move_cost = gp.quicksum(
+            C_A * (self.tsen.arcs[aid].time_end - self.tsen.arcs[aid].time_start)
+            * x[aid]
+            for aid in self.tsen.rebalance_arcs
+        )
+        fleet_cost = C_V * fleet_size
+
+        mdl.addConstr(
+            self.initial_budget + revenue - move_cost - fleet_cost >= 0,
+            name="end_budget_non_negative",
+        )
+
+        mdl.setObjective(revenue - move_cost - fleet_cost, GRB.MAXIMIZE)
+
+        # -------------------- 求解 --------------------
+        mdl.optimize()
+        if mdl.SolCount == 0:
+            return None
+        return float(mdl.ObjVal)

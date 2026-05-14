@@ -13,6 +13,7 @@ ADP 训练引擎
 from __future__ import annotations
 
 import copy
+import math
 import os
 import time
 from dataclasses import dataclass, field
@@ -23,6 +24,7 @@ import numpy as np
 from config import (
     N_STAGES,
     C_V,
+    C_A,
     E_GIVE,
     GAMMA,
     ALPHA_INIT,
@@ -30,6 +32,10 @@ from config import (
     C_RESID,
     LAMBDA_1,
     LAMBDA_2,
+    BETA_1,
+    BETA_2,
+    DELTA,
+    P_MIN,
     VF_FLEET_SEGMENTS,
     VF_WOM_SEGMENTS,
     VF_FLEET_RANGE,
@@ -61,6 +67,9 @@ class StageRecord:
     status: str = ""
     mip_gap: float = 0.0
     solve_time: float = 0.0
+    # 用于解析梯度计算口碑边际价值
+    prices: np.ndarray = field(default=None, repr=False)   # 定价矩阵 p[i,j,t]
+    od: np.ndarray = field(default=None, repr=False)       # 需求矩阵 od[i,j,t]
 
 
 @dataclass
@@ -127,8 +136,8 @@ class ADPTrainer:
             self._zero_init()
             return
 
-        # 用贪心解估计边际价值
-        self._init_slopes_from_greedy(records)
+        # 用 LP 松弛的有限差分法估计边际价值
+        self._init_slopes_from_lp_dual(records)
 
         # 打印初始化结果
         for z in range(self.n_stages - 1):
@@ -147,59 +156,266 @@ class ADPTrainer:
                 vf_wom=PiecewiseLinearVF(wom_bps),
             )
 
-    def _init_slopes_from_greedy(self, records: List[StageRecord]):
-        """基于贪心解的边际利润估计初始斜率。
+    def _init_slopes_from_lp_dual(self, records: List[StageRecord]):
+        """基于 LP 有限差分 + MNL 解析梯度估计初始斜率。
 
-        车队边际价值 ≈ E_{z+1} / F_{z+1}（每辆车的平均利润贡献），递减排列。
-        口碑边际价值 ≈ ΔE / ΔWOM（利润对口碑的敏感度），递减排列。
+        车队维度：LP 松弛有限差分（fleet 直接影响 LP 目标）
+        口碑维度：MNL 解析梯度（LP 差分对口碑无效，改用需求模型导数）
         """
         fleet_bps = create_uniform_breakpoints(VF_FLEET_RANGE, VF_FLEET_SEGMENTS)
         wom_bps = create_uniform_breakpoints(VF_WOM_RANGE, VF_WOM_SEGMENTS)
 
         for z in range(self.n_stages - 1):
-        
-            # FIXME:车队边际价值估计
-            future_profits = sum(r.objective for r in records[z + 1:])
-            future_fleet = records[-1].fleet_size
-            avg_marginal_fleet = (
-                future_profits / max(future_fleet, 1)
-            )
-            # 计算车队递减斜率
-            fleet_slopes = self._make_decreasing_slopes(
-                avg_marginal_fleet, VF_FLEET_SEGMENTS
-            )
+            next_r = records[z + 1]
+            stage_idx = z + 1  # 要求解的下一阶段
 
-            # FIXME:口碑边际价值估计
-            if z + 1 < len(records):
-                next_r = records[z + 1]
-                delta_wom = next_r.wom_post - next_r.wom_pre
-                if abs(delta_wom) > 1e-6:
-                    avg_marginal_wom = next_r.objective / max(abs(delta_wom), 0.1)
-                else:
-                    avg_marginal_wom = next_r.objective * 0.1
-            else:
-                avg_marginal_wom = 0.0
-            # 计算口碑递减斜率
-            wom_slopes = self._make_decreasing_slopes(
-                max(avg_marginal_wom, 0.0), VF_WOM_SEGMENTS
+            # ---- 准备 LP 求解所需的需求模型状态 ----
+            dm = DemandModel({"tau": self.dm_template.tau, "M": self.dm_template.M})
+            for s in range(stage_idx + 1):
+                dm.compute_bass_diffusion(s)
+            od_upper = dm.UN.copy()
+
+            # 贪心解的操作点
+            greedy_fleet = float(next_r.fleet_size)
+            greedy_wom = float(records[z].wom_post)  # 进入阶段 z+1 的 WOM
+            greedy_budget = float(next_r.budget)
+
+            print(f"  [LP-Init] 阶段 {z}: 求解 LP 松弛估计边际价值 "
+                  f"(fleet={greedy_fleet}, wom={greedy_wom:.3f}, budget={greedy_budget:.0f})")
+
+            # ---- 车队维度：在断点处逐段求 LP ----
+            fleet_slopes = self._compute_fleet_slopes_by_lp(
+                stage_idx, od_upper, greedy_wom, greedy_budget, fleet_bps
             )
+            print(f"    车队原始斜率: {[f'{s:.2f}' for s in fleet_slopes]}")
+
+            # ---- 口碑维度：MNL 解析梯度估计分段边际 ----
+            wom_slopes = self._compute_wom_slopes_analytical(
+                od_upper=od_upper,
+                prices=next_r.prices,
+                fleet=greedy_fleet,
+                wom_bps=wom_bps,
+            )
+            print(f"    口碑解析斜率: {[f'{s:.2f}' for s in wom_slopes]}")
+
+            # 乘以折扣因子 γ（价值函数代表折扣后的未来价值）
+            fleet_slopes = [s * GAMMA for s in fleet_slopes]
+            wom_slopes = [s * GAMMA for s in wom_slopes]
 
             self.value_functions[z] = StageValueFunction(
                 vf_fleet=PiecewiseLinearVF(fleet_bps, fleet_slopes),
                 vf_wom=PiecewiseLinearVF(wom_bps, wom_slopes),
             )
+            # 凹性投影（确保斜率单调递减）
+            self.value_functions[z].vf_fleet._project_concave()
+            self.value_functions[z].vf_wom._project_concave()
 
-    @staticmethod
-    def _make_decreasing_slopes(avg: float, n_seg: int) -> List[float]:
-        """生成以 avg 为中心、线性递减的斜率序列。"""
-        # HACK: 线性递减斜率生成方式有待改进
-        if n_seg == 1:
-            return [avg]
+    def _compute_fleet_slopes_by_lp(
+        self,
+        stage_idx: int,
+        od_upper: np.ndarray,
+        wom: float,
+        budget: float,
+        fleet_bps: List[float],
+    ) -> List[float]:
+        """通过 LP 有限差分计算车队各段斜率。
+
+        在相邻断点处分别求解 LP，用目标值之差除以段宽得到斜率。
+        """
+        n_seg = len(fleet_bps) - 1
+        # 在每个断点处求解 LP（固定车队、固定 WOM）
+        bp_objectives = []
+        for bp_val in fleet_bps:
+            # 检查预算可行性
+            if bp_val * C_V > budget + 1e-3:
+                bp_objectives.append(None)  # 预算不足，不可行
+                continue
+            opt = StageOptimizer(
+                tsen=self.tsen, stage=stage_idx,
+                initial_budget=budget, prev_fleet=0,
+            )
+            obj = opt.solve_lp_relaxation(
+                od_upper=od_upper, wom=wom, fixed_fleet=bp_val
+            )
+            bp_objectives.append(obj)
+
+        # 计算各段斜率
         slopes = []
         for k in range(n_seg):
-            ratio = 1.5 - k * (1.0 / (n_seg - 1))  # 1.5 → 0.5
-            slopes.append(max(0.0, avg * ratio))
+            obj_low = bp_objectives[k]
+            obj_high = bp_objectives[k + 1]
+            seg_width = fleet_bps[k + 1] - fleet_bps[k]
+            if obj_low is not None and obj_high is not None and seg_width > 1e-6:
+                slope = (obj_high - obj_low) / seg_width
+            elif obj_low is not None and obj_high is None:
+                # 高端不可行：边际价值为 0（超出预算范围）
+                slope = 0.0
+            else:
+                # 低端也不可行：使用前一段的斜率或默认值
+                slope = slopes[-1] if slopes else 0.0
+            slopes.append(max(slope, 0.0))  # 非负约束
+
         return slopes
+
+    def _compute_wom_slopes_analytical(
+        self,
+        od_upper: np.ndarray,
+        prices: np.ndarray,
+        fleet: float,
+        wom_bps: List[float],
+    ) -> List[float]:
+        """用 MNL 解析梯度计算口碑各段斜率。
+
+        对每个 WOM 分段，在中点处计算：
+          ∂V/∂WOM = Σ_{i,j,t} ∂D_{ijt}/∂WOM · (p·τ - c_a·τ) · 服务能力系数
+
+        其中 ∂D/∂WOM = UN_{ijt} · P_{ijt} · δ · β₂
+             P_{ijt} = exp(δ · (β₁·p·τ + β₂·WOM))
+
+        服务能力系数 = min(fleet / Σ demand, 1) 用于折扣因车队容量不足
+        而无法服务的需求增量。
+        """
+        n_seg = len(wom_bps) - 1
+
+        # 构建活跃 OD 列表和对应参数
+        active_ods = []  # [(i, j, t, UN, p, tau), ...]
+        for aid in self.tsen.service_arcs:
+            a = self.tsen.arcs[aid]
+            i, j, t = a.origin, a.dest, a.time_start
+            un_val = float(od_upper[i, j, t])
+            if un_val <= 0.5:  # OD_ACTIVE_THRESHOLD
+                continue
+            p_val = float(prices[i, j, t]) if prices is not None else P_MIN
+            tau_val = float(self.tsen.tau[i, j])
+            active_ods.append((i, j, t, un_val, p_val, tau_val))
+
+        slopes = []
+        for k in range(n_seg):
+            wom_mid = (wom_bps[k] + wom_bps[k + 1]) / 2.0
+
+            total_grad = 0.0
+            total_demand = 0.0
+
+            for (i, j, t, un_val, p_val, tau_val) in active_ods:
+                # MNL 选择概率：P = exp(δ · (β₁·p·τ + β₂·WOM))
+                V_a = BETA_1 * p_val * tau_val + BETA_2 * wom_mid
+                P_val = math.exp(DELTA * V_a)
+                P_val = min(P_val, 1.0)  # 裁剪到 [0, 1]
+
+                # 需求量
+                demand = un_val * P_val
+                total_demand += demand
+
+                # ∂D/∂WOM = UN · P · δ · β₂
+                dD_dWOM = un_val * P_val * DELTA * BETA_2
+
+                # 每单位服务的净收入
+                net_rev_per_unit = p_val * tau_val - C_A * tau_val
+                if net_rev_per_unit <= 0:
+                    continue
+
+                total_grad += dD_dWOM * net_rev_per_unit
+
+            # 服务能力折扣：当总需求 > 车队容量时，
+            # 并非所有需求增量都能被服务
+            if total_demand > 0 and fleet > 0:
+                service_ratio = min(1.0, fleet / total_demand)
+            else:
+                service_ratio = 0.0
+
+            slope = total_grad * service_ratio
+            slopes.append(max(slope, 0.0))  # 非负约束
+
+        return slopes
+
+    def _compute_fleet_slopes_by_milp(
+        self,
+        stage_idx: int,
+        od_upper: np.ndarray,
+        wom: float,
+        budget: float,
+        fleet_bps: List[float],
+        operating_fleet: float,
+        current_slopes: List[float],
+    ) -> List[float]:
+        """通过 MILP 有限差分计算操作点附近的车队各段斜率。
+
+        只在操作点所在分段及相邻分段做真实 MILP 求解获取样本斜率，
+        远端分段保持当前斜率不变（通过返回当前值实现 no-op 更新）。
+
+        返回的斜率已乘以折扣因子 γ（与 current_slopes 尺度一致）。
+
+        Args:
+            stage_idx:       目标阶段索引
+            od_upper:        OD 上界矩阵
+            wom:             进入该阶段的口碑值
+            budget:          该阶段的预算
+            fleet_bps:       车队 VF 断点列表
+            operating_fleet: 前向解的操作点车队规模
+            current_slopes:  当前 VF 各段斜率（已含 γ，未探测段直接返回）
+
+        Returns:
+            各段目标斜率列表（已含 γ）
+        """
+        n_seg = len(fleet_bps) - 1
+
+        # ---- 1. 找到操作点所在分段 k* ----
+        k_star = n_seg - 1  # 默认最后一段
+        for k in range(n_seg):
+            if operating_fleet <= fleet_bps[k + 1] + 1e-6:
+                k_star = k
+                break
+
+        # ---- 2. 确定需要探测的断点索引 ----
+        # 操作点分段两端 + 相邻分段的外端
+        probe_bp_indices = {k_star, k_star + 1}
+        if k_star > 0:
+            probe_bp_indices.add(k_star - 1)
+        if k_star + 2 <= n_seg:
+            probe_bp_indices.add(k_star + 2)
+        probe_bp_indices = sorted(probe_bp_indices)
+
+        # ---- 3. 在探测断点处求解 MILP ----
+        bp_profits: dict = {}  # {断点索引: 利润 or None}
+        for bp_idx in probe_bp_indices:
+            bp_val = fleet_bps[bp_idx]
+            # 预算可行性检查
+            if bp_val * C_V > budget + 1e-3:
+                bp_profits[bp_idx] = None
+                continue
+            # 构建优化器（探测专用参数：短时间、宽精度）
+            opt = StageOptimizer(
+                tsen=self.tsen,
+                stage=stage_idx,
+                initial_budget=budget,
+                prev_fleet=int(operating_fleet),
+                time_limit=90,            # 探测用 90s
+                mip_gap_override=0.08,    # 精度放宽
+            )
+            result = opt.solve(
+                od_upper=od_upper,
+                wom=wom,
+                fixed_fleet=bp_val,       # 固定车队规模
+            )
+            if result is not None:
+                bp_profits[bp_idx] = result["current_profit"]
+            else:
+                bp_profits[bp_idx] = None
+
+        # ---- 4. 计算有样本的分段斜率，无样本段保持当前值 ----
+        target_slopes = list(current_slopes)  # 默认保持当前斜率（已含 γ）
+        for k in range(n_seg):
+            if k in bp_profits and (k + 1) in bp_profits:
+                obj_low = bp_profits[k]
+                obj_high = bp_profits[k + 1]
+                seg_width = fleet_bps[k + 1] - fleet_bps[k]
+                if obj_low is not None and obj_high is not None and seg_width > 1e-6:
+                    # 新样本斜率 × γ
+                    target_slopes[k] = max((obj_high - obj_low) / seg_width, 0.0) * GAMMA
+                elif obj_low is not None and obj_high is None:
+                    target_slopes[k] = 0.0  # 高端不可行
+
+        return target_slopes
 
     # ======================== 训练主循环 ========================
 
@@ -335,6 +551,8 @@ class ADPTrainer:
                 status=result["status"],
                 mip_gap=result["mip_gap"],
                 solve_time=result["solve_time_sec"],
+                prices=result["prices"],              # 定价矩阵
+                od=result["od"],                       # 需求矩阵
             )
             records.append(rec)
 
@@ -360,99 +578,53 @@ class ADPTrainer:
     def _backward_update(self, records: List[StageRecord], alpha: float):
         """反向更新价值函数斜率（阶段 N-2 → 0）。
 
-        对每个阶段 z：
-          1. 计算观测价值：v_hat = E_{z+1} + gamma * V_{z+1}(S_{z+1}^post)
-          2. 估计边际价值（有限差分近似）
-          3. 平滑更新 + 凹性投影
+        车队维度：MILP 有限差分（操作点附近真实 MILP 求解）
+        口碑维度：MNL 解析梯度估计分段边际
+
+        具体流程：
+          1. 重建阶段 z+1 的需求模型，获取 OD 上界矩阵
+          2. 车队：在操作点附近用真实 MILP 差分计算边际价值
+          3. 口碑：利用前向解的价格和需求，解析计算梯度
+          4. 平滑更新 → PAVA 凹性投影
         """
         for z in range(self.n_stages - 2, -1, -1):
             vf = self.value_functions[z]
             if vf is None:
                 continue
 
-            rec_next = records[z + 1]  # 下一阶段的记录
+            rec_next = records[z + 1]
+            rec_curr = records[z]
+            stage_idx = z + 1
 
-            # HACK:计算阶段 z+1 的总价值（运营利润 + 后续 VF 估计）
-            if z + 1 < self.n_stages - 1 and self.value_functions[z + 1] is not None:
-                future_val = self.value_functions[z + 1].evaluate(
-                    rec_next.fleet_size, rec_next.wom_post
-                )
-            elif z + 1 == self.n_stages - 1:
-                future_val = C_RESID * rec_next.fleet_size
-            else:
-                future_val = 0.0
+            # ---- 重建阶段 z+1 的需求模型 ----
+            dm = DemandModel({"tau": self.dm_template.tau, "M": self.dm_template.M})
+            for s in range(stage_idx + 1):
+                dm.compute_bass_diffusion(s)
+            od_upper = dm.UN.copy()
 
-            observed_total_value = rec_next.objective + GAMMA * future_val ###NOTE:
+            budget = rec_next.budget
+            greedy_fleet = float(rec_next.fleet_size)
+            greedy_wom = float(rec_curr.wom_post)  # 进入阶段 z+1 的 WOM
 
-            # ---- 车队维度：边际价值估计 ----
-            fleet_marginals = self._estimate_fleet_marginals(
-                observed_total_value, rec_next.fleet_size, vf.vf_fleet
+            # ---- 车队维度：MILP 有限差分估计分段边际 ----
+            fleet_marginals = self._compute_fleet_slopes_by_milp(
+                stage_idx, od_upper, greedy_wom, budget,
+                list(vf.vf_fleet.breakpoints),
+                operating_fleet=greedy_fleet,
+                current_slopes=list(vf.vf_fleet.slopes),
             )
+            # fleet_marginals 已含 γ 且未探测段为当前值（no-op）
             vf.vf_fleet.update_slopes(fleet_marginals, alpha)
 
-            # ---- 口碑维度：边际价值估计 ----
-            wom_marginals = self._estimate_wom_marginals(
-                observed_total_value, records[z].wom_post, vf.vf_wom
+            # ---- 口碑维度：MNL 解析梯度（保持不变）----
+            wom_marginals = self._compute_wom_slopes_analytical(
+                od_upper=od_upper,
+                prices=rec_next.prices,
+                fleet=greedy_fleet,
+                wom_bps=list(vf.vf_wom.breakpoints),
             )
+            wom_marginals = [m * GAMMA for m in wom_marginals]
             vf.vf_wom.update_slopes(wom_marginals, alpha)
-
-    def _estimate_fleet_marginals(
-        self,
-        total_value: float,
-        fleet_val: float,
-        vf: PiecewiseLinearVF,
-    ) -> List[float]:
-        """估计车队各段的边际价值。
-
-        使用简化方法：假设总价值与车队大小近似成凹关系，
-        按当前车队落在的分段位置分配边际价值。
-        """
-        n = vf.n_segments
-        marginals = []
-        avg_marginal = total_value / max(fleet_val, 1.0)
-
-        #FIXME: fleet_marginals 和 wom_marginals 的分段分配方法
-        for k in range(n):
-            seg_center = (vf.breakpoints[k] + vf.breakpoints[k + 1]) / 2.0
-            if fleet_val > 1e-6:
-                # 边际递减：靠近原点的段边际更高
-                ratio = max(0.1, 1.0 - seg_center / max(fleet_val * 2, 1.0))
-            else:
-                ratio = 1.0 / (k + 1)
-            marginals.append(avg_marginal * ratio)
-
-        return marginals
-
-    def _estimate_wom_marginals(
-        self,
-        total_value: float,
-        wom_val: float,
-        vf: PiecewiseLinearVF,
-    ) -> List[float]:
-        """估计口碑各段的边际价值。"""
-        n = vf.n_segments
-        marginals = []
-        
-        # FIXME:口碑对利润的敏感度：粗略估计
-        wom_range = vf.breakpoints[-1] - vf.breakpoints[0]
-        avg_marginal = total_value / max(wom_range, 1.0) * 0.5   
-        #NOTE:除以 wom_range（口碑的最大值减最小值，即全量程），口碑每提升 1 个全量程的单位，平均能带来多少总利润
-        
-        #ANCHOR:0.5这是一个纯粹的经验“阻尼”系数（调节敏感度）。
-        # 因为直接把巨大的总利润平摊给范围很窄的口碑（比如口碑范围可能只有 -5 到 5），
-        # 会导致算出来的边际价值大得离谱。乘以 0.5 是为了让“口碑”对未来预估的影响稍微弱一点，
-        # 防止模型因为口碑的一点点变化就产生剧烈波动。
-
-        for k in range(n):
-            seg_center = (vf.breakpoints[k] + vf.breakpoints[k + 1]) / 2.0
-            # 正口碑区域边际值较高，NOTE:负口碑区域边际值较低
-            if seg_center > 0:
-                ratio = max(0.1, 1.0 - seg_center / max(wom_range, 1.0))
-            else:
-                ratio = 0.5
-            marginals.append(max(0.0, avg_marginal * ratio))
-
-        return marginals
 
     # ======================== 学习率 ========================
 
