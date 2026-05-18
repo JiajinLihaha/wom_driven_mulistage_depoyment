@@ -41,6 +41,7 @@ from config import (
     VF_FLEET_RANGE,
     VF_WOM_RANGE,
     TRAINING_PHASES,
+    VF_INIT_CONSERVATIVE,
 )
 from demand import DemandModel
 from model import StageOptimizer
@@ -63,6 +64,8 @@ class StageRecord:
     objective: float = 0.0        # 当期运营利润 E_Z
     total_served: float = 0.0
     total_unmet: float = 0.0
+    total_demand: float = 0.0     # 总需求量（od 矩阵之和）
+    avg_price: float = 0.0        # 加权平均定价（按服务量加权）
     budget: float = 0.0
     status: str = ""
     mip_gap: float = 0.0
@@ -110,7 +113,13 @@ class ADPTrainer:
         os.makedirs(self.output_dir, exist_ok=True)
         log_path = os.path.join(self.output_dir, "training_log.txt")
         with open(log_path, "w", encoding="utf-8") as f:
-            f.write("迭代,阶段,总利润,阶段1利润,阶段2利润,阶段3利润,阶段4利润,耗时(秒)\n")
+            f.write("迭代,阶段,总利润,"
+                    "阶段1利润,阶段2利润,阶段3利润,阶段4利润,"
+                    "阶段1均价,阶段2均价,阶段3均价,阶段4均价,"
+                    "阶段1需求,阶段2需求,阶段3需求,阶段4需求,"
+                    "阶段1服务,阶段2服务,阶段3服务,阶段4服务,"
+                    "阶段1未满足,阶段2未满足,阶段3未满足,阶段4未满足,"
+                    "耗时(秒)\n")
         # 清空价值函数快照文件
         vf_path = os.path.join(self.output_dir, "value_functions.txt")
         with open(vf_path, "w", encoding="utf-8") as f:
@@ -118,7 +127,7 @@ class ADPTrainer:
 
     # ======================== 贪心初始化 ========================
 
-    def greedy_init(self):
+    def greedy_init(self):        # NOTE:看文献有没有相关初始化价值函数斜率的参考
         """运行一轮贪心求解，用结果启发式初始化价值函数斜率。"""
         print("\n" + "=" * 60)
         print("  [ADP] 贪心初始化：运行无 ADP 的基准求解")
@@ -135,6 +144,38 @@ class ADPTrainer:
             print("  [ADP] 贪心初始化失败，使用零斜率初始化。")
             self._zero_init()
             return
+
+        # 打印贪心初始化结果（与 ADP 迭代格式一致）
+        total_profit = sum(r.objective for r in records)
+        fleets = [r.fleet_size for r in records]
+        woms = [r.wom_post for r in records]
+        print(
+            f"\n  [贪心基准 | greedy_init] "
+            f"总利润={total_profit:8.1f}  "
+            f"车队={fleets}  WOM=[{', '.join(f'{w:.3f}' for w in woms)}]"
+        )
+        header = f"  {'阶段':<6} | {'平均定价':>8} | {'总需求量':>8} | {'总服务量':>8} | {'未满足需求':>10} | {'运营利润':>10}"
+        print(header)
+        print(f"  {'─' * len(header)}")
+        for r in records:
+            print(
+                f"  阶段{r.stage+1:<3} | "
+                f"{r.avg_price:>8.2f} | "
+                f"{r.total_demand:>8.1f} | "
+                f"{r.total_served:>8.0f} | "
+                f"{r.total_unmet:>10.1f} | "
+                f"{r.objective:>10.1f}"
+            )
+
+        # 写入日志文件（作为第 0 次迭代）
+        greedy_log = IterationLog(
+            iteration=0,
+            phase_label="greedy_init",
+            stage_records=records,
+            total_profit=total_profit,
+            wall_time=0.0,
+        )
+        self._append_iteration_log(greedy_log)
 
         # 用 LP 松弛的有限差分法估计边际价值
         self._init_slopes_from_lp_dual(records)
@@ -189,18 +230,21 @@ class ADPTrainer:
             )
             print(f"    车队原始斜率: {[f'{s:.2f}' for s in fleet_slopes]}")
 
-            # ---- 口碑维度：MNL 解析梯度估计分段边际 ----
-            wom_slopes = self._compute_wom_slopes_analytical(
-                od_upper=od_upper,
-                prices=next_r.prices,
-                fleet=greedy_fleet,
+            # ---- 口碑维度：多阶段前向模拟差分 ----
+            wom_slopes = self._compute_wom_slopes_by_simulation(
+                stage_z=z,
+                records=records,
                 wom_bps=wom_bps,
             )
-            print(f"    口碑解析斜率: {[f'{s:.2f}' for s in wom_slopes]}")
+            print(f"    口碑模拟斜率: {[f'{s:.2f}' for s in wom_slopes]}")
 
             # 乘以折扣因子 γ（价值函数代表折扣后的未来价值）
             fleet_slopes = [s * GAMMA for s in fleet_slopes]
             wom_slopes = [s * GAMMA for s in wom_slopes]
+
+            # 乘以保守因子（LP 松弛估计偏乐观，抑制前几轮过度扩张）
+            fleet_slopes = [s * VF_INIT_CONSERVATIVE for s in fleet_slopes]
+            wom_slopes = [s * VF_INIT_CONSERVATIVE for s in wom_slopes]
 
             self.value_functions[z] = StageValueFunction(
                 vf_fleet=PiecewiseLinearVF(fleet_bps, fleet_slopes),
@@ -257,76 +301,76 @@ class ADPTrainer:
 
         return slopes
 
-    def _compute_wom_slopes_analytical(
-        self,
-        od_upper: np.ndarray,
-        prices: np.ndarray,
-        fleet: float,
-        wom_bps: List[float],
-    ) -> List[float]:
-        """用 MNL 解析梯度计算口碑各段斜率。
+    # def _compute_wom_slopes_analytical(
+    #     self,
+    #     od_upper: np.ndarray,
+    #     prices: np.ndarray,
+    #     fleet: float,
+    #     wom_bps: List[float],
+    # ) -> List[float]:
+    #     """用 MNL 解析梯度计算口碑各段斜率。
 
-        对每个 WOM 分段，在中点处计算：
-          ∂V/∂WOM = Σ_{i,j,t} ∂D_{ijt}/∂WOM · (p·τ - c_a·τ) · 服务能力系数
+    #     对每个 WOM 分段，在中点处计算：
+    #       ∂V/∂WOM = Σ_{i,j,t} ∂D_{ijt}/∂WOM · (p·τ - c_a·τ) · 服务能力系数
 
-        其中 ∂D/∂WOM = UN_{ijt} · P_{ijt} · δ · β₂
-             P_{ijt} = exp(δ · (β₁·p·τ + β₂·WOM))
+    #     其中 ∂D/∂WOM = UN_{ijt} · P_{ijt} · δ · β₂
+    #          P_{ijt} = exp(δ · (β₁·p·τ + β₂·WOM))
 
-        服务能力系数 = min(fleet / Σ demand, 1) 用于折扣因车队容量不足
-        而无法服务的需求增量。
-        """
-        n_seg = len(wom_bps) - 1
+    #     服务能力系数 = min(fleet / Σ demand, 1) 用于折扣因车队容量不足
+    #     而无法服务的需求增量。
+    #     """
+    #     n_seg = len(wom_bps) - 1
 
-        # 构建活跃 OD 列表和对应参数
-        active_ods = []  # [(i, j, t, UN, p, tau), ...]
-        for aid in self.tsen.service_arcs:
-            a = self.tsen.arcs[aid]
-            i, j, t = a.origin, a.dest, a.time_start
-            un_val = float(od_upper[i, j, t])
-            if un_val <= 0.5:  # OD_ACTIVE_THRESHOLD
-                continue
-            p_val = float(prices[i, j, t]) if prices is not None else P_MIN
-            tau_val = float(self.tsen.tau[i, j])
-            active_ods.append((i, j, t, un_val, p_val, tau_val))
+    #     # 构建活跃 OD 列表和对应参数
+    #     active_ods = []  # [(i, j, t, UN, p, tau), ...]
+    #     for aid in self.tsen.service_arcs:
+    #         a = self.tsen.arcs[aid]
+    #         i, j, t = a.origin, a.dest, a.time_start
+    #         un_val = float(od_upper[i, j, t])
+    #         if un_val <= 0.5:  # OD_ACTIVE_THRESHOLD
+    #             continue
+    #         p_val = float(prices[i, j, t]) if prices is not None else P_MIN
+    #         tau_val = float(self.tsen.tau[i, j])
+    #         active_ods.append((i, j, t, un_val, p_val, tau_val))
 
-        slopes = []
-        for k in range(n_seg):
-            wom_mid = (wom_bps[k] + wom_bps[k + 1]) / 2.0
+    #     slopes = []
+    #     for k in range(n_seg):
+    #         wom_mid = (wom_bps[k] + wom_bps[k + 1]) / 2.0
 
-            total_grad = 0.0
-            total_demand = 0.0
+    #         total_grad = 0.0
+    #         total_demand = 0.0
 
-            for (i, j, t, un_val, p_val, tau_val) in active_ods:
-                # MNL 选择概率：P = exp(δ · (β₁·p·τ + β₂·WOM))
-                V_a = BETA_1 * p_val * tau_val + BETA_2 * wom_mid
-                P_val = math.exp(DELTA * V_a)
-                P_val = min(P_val, 1.0)  # 裁剪到 [0, 1]
+    #         for (i, j, t, un_val, p_val, tau_val) in active_ods:
+    #             # MNL 选择概率：P = exp(δ · (β₁·p·τ + β₂·WOM))
+    #             V_a = BETA_1 * p_val * tau_val + BETA_2 * wom_mid
+    #             P_val = math.exp(DELTA * V_a)
+    #             P_val = min(P_val, 1.0)  # 裁剪到 [0, 1]
 
-                # 需求量
-                demand = un_val * P_val
-                total_demand += demand
+    #             # 需求量
+    #             demand = un_val * P_val
+    #             total_demand += demand
 
-                # ∂D/∂WOM = UN · P · δ · β₂
-                dD_dWOM = un_val * P_val * DELTA * BETA_2
+    #             # ∂D/∂WOM = UN · P · δ · β₂
+    #             dD_dWOM = un_val * P_val * DELTA * BETA_2
 
-                # 每单位服务的净收入
-                net_rev_per_unit = p_val * tau_val - C_A * tau_val
-                if net_rev_per_unit <= 0:
-                    continue
+    #             # 每单位服务的净收入
+    #             net_rev_per_unit = p_val * tau_val - C_A * tau_val
+    #             if net_rev_per_unit <= 0:
+    #                 continue
 
-                total_grad += dD_dWOM * net_rev_per_unit
+    #             total_grad += dD_dWOM * net_rev_per_unit
 
-            # 服务能力折扣：当总需求 > 车队容量时，
-            # 并非所有需求增量都能被服务
-            if total_demand > 0 and fleet > 0:
-                service_ratio = min(1.0, fleet / total_demand)
-            else:
-                service_ratio = 0.0
+    #         # 服务能力折扣：当总需求 > 车队容量时，
+    #         # 并非所有需求增量都能被服务
+    #         if total_demand > 0 and fleet > 0:
+    #             service_ratio = min(1.0, fleet / total_demand)   #FIXME:荒谬至极
+    #         else:
+    #             service_ratio = 0.0
 
-            slope = total_grad * service_ratio
-            slopes.append(max(slope, 0.0))  # 非负约束
+    #         slope = total_grad * service_ratio
+    #         slopes.append(max(slope, 0.0))  # 非负约束
 
-        return slopes
+    #     return slopes
 
     def _compute_fleet_slopes_by_milp(
         self,
@@ -389,8 +433,8 @@ class ADPTrainer:
                 stage=stage_idx,
                 initial_budget=budget,
                 prev_fleet=int(operating_fleet),
-                time_limit=90,            # 探测用 90s
-                mip_gap_override=0.08,    # 精度放宽
+                time_limit=180,            # 探测用 90s
+                mip_gap_override=0.05,    # 精度放宽
             )
             result = opt.solve(
                 od_upper=od_upper,
@@ -416,6 +460,110 @@ class ADPTrainer:
                     target_slopes[k] = 0.0  # 高端不可行
 
         return target_slopes
+
+    # ======================== WOM 多阶段模拟差分 ========================
+
+    def _simulate_forward_lp(
+        self,
+        start_stage: int,
+        wom_init: float,
+        records: List[StageRecord],
+    ) -> float | None:
+        """从给定阶段和 WOM 状态开始，用 LP 松弛前向模拟到最后阶段。
+
+        固定各阶段的车队规模和预算（取自 records），仅让 WOM 自然传播。
+        返回累计折扣利润 Σ γ^t · profit_t。
+
+        Args:
+            start_stage: 模拟起始阶段索引
+            wom_init:    起始 WOM 值
+            records:     当前前向解的各阶段记录（提供 fleet/budget）
+
+        Returns:
+            累计折扣利润（float），任何阶段无解时返回 None
+        """
+        wom = wom_init
+        total_discounted_profit = 0.0
+
+        for s in range(start_stage, self.n_stages):
+            # 重建阶段 s 的需求模型
+            dm = DemandModel({"tau": self.dm_template.tau, "M": self.dm_template.M})
+            for ss in range(s + 1):
+                dm.compute_bass_diffusion(ss)
+            od_upper = dm.UN.copy()
+
+            fleet_s = float(records[s].fleet_size)
+            budget_s = float(records[s].budget)
+
+            # LP 松弛求解（固定车队，变化 WOM）
+            opt = StageOptimizer(
+                tsen=self.tsen, stage=s,
+                initial_budget=budget_s, prev_fleet=0,
+            )
+            result = opt.solve_lp_relaxation(
+                od_upper=od_upper, wom=wom, fixed_fleet=fleet_s,
+                return_details=True,
+            )
+            if result is None:
+                return None
+
+            # 累计折扣利润
+            gamma_power = GAMMA ** (s - start_stage)
+            total_discounted_profit += gamma_power * result['profit']
+
+            # WOM 状态转移
+            wom = result['wom_post']
+
+        return total_discounted_profit
+
+    def _compute_wom_slopes_by_simulation(
+        self,
+        stage_z: int,
+        records: List[StageRecord],
+        wom_bps: List[float],
+    ) -> List[float]:
+        """多阶段前向模拟法计算 WOM 各段斜率。
+
+        对每个 WOM 断点值，从阶段 z+1 前向模拟到阶段 N，
+        让 WOM 自然传播（WOM → 需求 → 服务/未满足 → 新 WOM），
+        累计折扣利润的差分即为各段斜率。
+
+        Args:
+            stage_z:  VF 所属阶段索引（VF[z] 指导阶段 z+1 的决策）
+            records:  当前前向解的各阶段记录
+            wom_bps:  WOM 价值函数断点列表
+
+        Returns:
+            各段斜率列表（未含 γ，调用方需自行乘以 GAMMA）
+        """
+        n_seg = len(wom_bps) - 1
+        start_stage = stage_z + 1
+
+        # 在每个 WOM 断点处模拟
+        bp_values = []
+        for wom_start in wom_bps:
+            val = self._simulate_forward_lp(
+                start_stage=start_stage,
+                wom_init=wom_start,
+                records=records,
+            )
+            bp_values.append(val)
+
+        # 计算各段斜率
+        slopes = []
+        for k in range(n_seg):
+            v_low = bp_values[k]
+            v_high = bp_values[k + 1]
+            seg_width = wom_bps[k + 1] - wom_bps[k]
+            if v_low is not None and v_high is not None and seg_width > 1e-6:
+                slope = (v_high - v_low) / seg_width
+            elif v_low is not None and v_high is None:
+                slope = 0.0
+            else:
+                slope = slopes[-1] if slopes else 0.0
+            slopes.append(max(slope, 0.0))  # 非负约束
+
+        return slopes
 
     # ======================== 训练主循环 ========================
 
@@ -538,6 +686,18 @@ class ADPTrainer:
             optimal_fleet = result["fleet_size"]
             delta_F = optimal_fleet - F_prev
 
+            # 计算加权平均定价（与单阶段输出一致）
+            flows = result["flows"]
+            weighted_price_total = 0.0
+            for aid in self.tsen.service_arcs:
+                served = float(flows[aid])
+                if served <= 1e-9:
+                    continue
+                arc = self.tsen.arcs[aid]
+                weighted_price_total += result["prices"][arc.origin, arc.dest, arc.time_start] * served
+            avg_price = weighted_price_total / result["total_served"] if result["total_served"] > 1e-9 else 0.0
+            total_demand = float(np.sum(result["od"]))
+
             rec = StageRecord(
                 stage=stage,
                 fleet_size=optimal_fleet,
@@ -547,6 +707,8 @@ class ADPTrainer:
                 objective=result["current_profit"],  # NOTE: Ez纯当期运营利润
                 total_served=result["total_served"],
                 total_unmet=result["total_unmet"],
+                total_demand=total_demand,
+                avg_price=avg_price,
                 budget=budget,
                 status=result["status"],
                 mip_gap=result["mip_gap"],
@@ -616,11 +778,10 @@ class ADPTrainer:
             # fleet_marginals 已含 γ 且未探测段为当前值（no-op）
             vf.vf_fleet.update_slopes(fleet_marginals, alpha)
 
-            # ---- 口碑维度：MNL 解析梯度（保持不变）----
-            wom_marginals = self._compute_wom_slopes_analytical(
-                od_upper=od_upper,
-                prices=rec_next.prices,
-                fleet=greedy_fleet,
+            # ---- 口碑维度：多阶段前向模拟差分 ----
+            wom_marginals = self._compute_wom_slopes_by_simulation(
+                stage_z=z,
+                records=records,
                 wom_bps=list(vf.vf_wom.breakpoints),
             )
             wom_marginals = [m * GAMMA for m in wom_marginals]
@@ -664,12 +825,25 @@ class ADPTrainer:
         log_path = os.path.join(self.output_dir, "training_log.txt")
         with open(log_path, "a", encoding="utf-8") as f:
             profits = [r.objective for r in log.stage_records]
+            avg_prices = [r.avg_price for r in log.stage_records]
+            demands = [r.total_demand for r in log.stage_records]
+            serveds = [r.total_served for r in log.stage_records]
+            unmets = [r.total_unmet for r in log.stage_records]
+            # 补齐到 n_stages 长度
             while len(profits) < self.n_stages:
                 profits.append(0.0)
+                avg_prices.append(0.0)
+                demands.append(0.0)
+                serveds.append(0.0)
+                unmets.append(0.0)
             f.write(
                 f"{log.iteration},{log.phase_label},"
                 f"{log.total_profit:.2f},"
                 f"{','.join(f'{p:.2f}' for p in profits)},"
+                f"{','.join(f'{p:.2f}' for p in avg_prices)},"
+                f"{','.join(f'{d:.1f}' for d in demands)},"
+                f"{','.join(f'{s:.0f}' for s in serveds)},"
+                f"{','.join(f'{u:.1f}' for u in unmets)},"
                 f"{log.wall_time:.1f}\n"
             )
 
@@ -716,16 +890,29 @@ class ADPTrainer:
     def _print_iteration_summary(
         self, iteration, phase, records, wall_time, alpha
     ):
-        """打印单次迭代摘要。"""
+        """打印单次迭代摘要（含各阶段运营指标明细）。"""
         total_profit = sum(r.objective for r in records)
         fleets = [r.fleet_size for r in records]
         woms = [r.wom_post for r in records]
         print(
-            f"  [迭代 {iteration:3d} | {phase}] "
+            f"\n  [迭代 {iteration:3d} | {phase}] "
             f"总利润={total_profit:8.1f}  "
             f"车队={fleets}  WOM=[{', '.join(f'{w:.3f}' for w in woms)}]  "
             f"alpha={alpha:.4f}  耗时={wall_time:.1f}s"
         )
+        # 各阶段运营指标明细表
+        header = f"  {'阶段':<6} | {'平均定价':>8} | {'总需求量':>8} | {'总服务量':>8} | {'未满足需求':>10} | {'运营利润':>10}"
+        print(header)
+        print(f"  {'─' * len(header)}")
+        for r in records:
+            print(
+                f"  阶段{r.stage+1:<3} | "
+                f"{r.avg_price:>8.2f} | "
+                f"{r.total_demand:>8.1f} | "
+                f"{r.total_served:>8.0f} | "
+                f"{r.total_unmet:>10.1f} | "
+                f"{r.objective:>10.1f}"
+            )
 
     def _print_evaluation_summary(self, records: List[StageRecord]):
         """打印最终评估结果。"""
@@ -737,6 +924,8 @@ class ADPTrainer:
             ("运营利润 E", [f"{r.objective:.1f}" for r in records]),
             ("累计车队 F", [f"{r.fleet_size}" for r in records]),
             ("新增车辆 dF", [f"{r.delta_fleet}" for r in records]),
+            ("平均定价", [f"{r.avg_price:.2f}" for r in records]),
+            ("总需求量", [f"{r.total_demand:.1f}" for r in records]),
             ("WOM(决策后)", [f"{r.wom_post:.4f}" for r in records]),
             ("总服务量", [f"{r.total_served:.0f}" for r in records]),
             ("未满足需求", [f"{r.total_unmet:.0f}" for r in records]),

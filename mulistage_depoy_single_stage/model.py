@@ -500,6 +500,10 @@ class StageOptimizer:
         print(f"  [模型规模] 变量={n_vars} (二进制={n_bin}, 整数={n_int}), "
               f"约束={n_constrs}, fleet_ub={fleet_ub_local}")
         mdl.optimize()
+        if mdl.status == GRB.INFEASIBLE:
+            mdl.computeIIS()
+            mdl.write(f'stage_{self.stage}_infeasible.ilp')
+            print(f'Wrote IIS to stage_{self.stage}_infeasible.ilp')
         if mdl.SolCount == 0:
             return None
 
@@ -569,7 +573,8 @@ class StageOptimizer:
         od_upper: np.ndarray,
         wom: float = 0.0,
         fixed_fleet: float | None = None,
-    ) -> float | None:
+        return_details: bool = False,
+    ) -> float | dict | None:
         """求解 LP 松弛版本，返回纯当期运营利润目标值。
 
         所有整数/二进制变量松弛为连续变量，用于快速估计边际价值。
@@ -798,6 +803,25 @@ class StageOptimizer:
 
         # -------------------- 求解 --------------------
         mdl.optimize()
+        if mdl.status == GRB.INFEASIBLE:
+            mdl.computeIIS()
+            mdl.write(f'stage_{self.stage}_infeasible.ilp')
+            print(f'Wrote IIS to stage_{self.stage}_infeasible.ilp')
         if mdl.SolCount == 0:
             return None
+
+        if return_details:
+            served_val = sum(
+                x[service_arc_by_key[k]].X for k in active_keys
+            )
+            unmet_val = max(0.0, sum(
+                od[k].X - x[service_arc_by_key[k]].X for k in active_keys
+            ))
+            wom_post_val = wom + LAMBDA_1 * served_val - LAMBDA_2 * unmet_val
+            return {
+                'profit': float(mdl.ObjVal),
+                'served': served_val,
+                'unmet': unmet_val,
+                'wom_post': wom_post_val,
+            }
         return float(mdl.ObjVal)

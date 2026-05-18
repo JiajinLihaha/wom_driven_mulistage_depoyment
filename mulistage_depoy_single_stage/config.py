@@ -7,21 +7,21 @@ AV多阶段部署+动态定价模型 — 参数配置
 # ==================== 网络参数 ====================
 N_REGIONS = 5          # 区域数量 N
 T_PERIODS = 32          # 每阶段时段数 T
-N_STAGES = 4            # 阶段数量 Z（多阶段滚动求解）
+N_STAGES = 6            # 阶段数量 Z（多阶段滚动求解）
 
 # ==================== 成本参数 ====================
 C_A = 3.0               # 车辆单位时段移动成本 c_a（元/15分钟时段）
 C_V = 150.0             #### 车队固定持有成本 c_v（元/辆/阶段）
 # ==================== 车队参数 ====================
-E_GIVE = [30000, 30000, 30000, 30000]  # 各阶段外部投入 E_give^Z（元）
+E_GIVE = [30000, 30000, 30000, 30000, 30000, 30000]  # 各阶段外部投入 E_give^Z（元）
 # ==================== 定价参数 ====================
 P_MIN = 5.0             # 最低单价 P_min（元/时段）
 P_MAX = 15.0             # 最高单价 P_max（元/时段）
 
 
 # ==================== MNL 行为参数 ====================
-BETA_1 = -0.18           # 价格敏感系数 β₁（负值：价格↑ → 效用↓）
-BETA_2 = 0.03            # 口碑敏感系数 β₂
+BETA_1 = -0.28           # 价格敏感系数 β₁（负值：价格↑ → 效用↓）
+BETA_2 = 0.16            # 口碑敏感系数 β₂
 DELTA = 0.4             # Logit 尺度参数 δ
 # V_O_VAL = -2.0           # 竞品平台初始效用定值 V_o
 
@@ -54,16 +54,17 @@ GAMMA = 0.9                  # 折扣因子 γ
 ALPHA_INIT = 0.5             # 初始学习率 α₀
 ALPHA_DECAY = "harmonic"     # 学习率衰减策略："harmonic" (α₀/n) 或 "fixed"
 N_ADP_ITER = 30              # ADP 外层训练总迭代次数（仅 TRAINING_PHASES 为空时使用）
-C_RESID = 80.0               # 终端车辆残值系数（元/辆），V̄_4 = c_resid · F_4
+C_RESID = 60.0               # 终端车辆残值系数（元/辆），V̄_4 = c_resid · F_4
+VF_INIT_CONSERVATIVE = 0.4   # 初始斜率保守因子：LP 估计偏乐观，乘以此系数抑制前几轮过度扩张
 
 # PWL 价值函数断点配置
-VF_FLEET_SEGMENTS = 6        # 车队维度分段数 K_F
-VF_WOM_SEGMENTS = 6          # 口碑维度分段数 K_W
-VF_FLEET_RANGE = (0, 200)    # 车队 PWL 断点范围 [F_min, F_max]
-VF_WOM_RANGE = (0, 14.0)  # 口碑 PWL 断点范围 [WOM_min, WOM_max]
+VF_FLEET_SEGMENTS = 20        # 车队维度分段数 K_F
+VF_WOM_SEGMENTS = 20          # 口碑维度分段数 K_W
+VF_FLEET_RANGE = (0, 350)    # 车队 PWL 断点范围 [F_min, F_max]
+VF_WOM_RANGE = (0, 20.0)  # 口碑 PWL 断点范围 [WOM_min, WOM_max]
 
 # 分阶段训练配置（按顺序执行，每阶段覆盖 Gurobi 参数以加速前期训练）
 TRAINING_PHASES = [
-    {"label": "medium", "n_iter": 10, "time_limit": 300, "bps": 5, "mip_gap": 0.05},
-    {"label": "final",  "n_iter": 20, "time_limit": 600, "bps": 5, "mip_gap": 0.01},
+    {"label": "medium", "n_iter": 2, "time_limit": 1200, "bps": 5, "mip_gap": 0.01},
+    {"label": "final",  "n_iter": 5, "time_limit": 1200, "bps": 5, "mip_gap": 0.01},
 ]

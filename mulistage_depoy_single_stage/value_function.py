@@ -234,7 +234,7 @@ class StageValueFunction:
 
 def create_uniform_breakpoints(
     val_range: tuple, n_segments: int
-) -> List[float]:
+) -> List[float]:                                # HACK:待优化，看文献如何设置断点
     """创建均匀分布的断点列表。
 
     Args:
