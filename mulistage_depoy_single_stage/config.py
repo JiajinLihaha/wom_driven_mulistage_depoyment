@@ -65,6 +65,6 @@ VF_WOM_RANGE = (0, 20.0)  # 口碑 PWL 断点范围 [WOM_min, WOM_max]
 
 # 分阶段训练配置（按顺序执行，每阶段覆盖 Gurobi 参数以加速前期训练）
 TRAINING_PHASES = [
-    {"label": "medium", "n_iter": 2, "time_limit": 1200, "bps": 5, "mip_gap": 0.01},
+    {"label": "medium", "n_iter": 2, "time_limit": 900, "bps": 5, "mip_gap": 0.01},
     {"label": "final",  "n_iter": 5, "time_limit": 1200, "bps": 5, "mip_gap": 0.01},
 ]
