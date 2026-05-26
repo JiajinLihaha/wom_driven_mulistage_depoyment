@@ -1,10 +1,13 @@
 """
-Gurobi 单阶段 MILP — MNL Logit 外-内逼近线性化
+Gurobi 单阶段 MILP — 价格离散化线性化
 =================================================
-基于 Guo et al. (2022) 的外-内逼近（Outer-Inner Approximation）方法，
-实现两个线性化模块：
-  1. MNL 选择概率的 logit 线性化：仅 ln(P) 分段逼近
-  2. 收入双线性项 p×x 的二进制展开线性化：z = p·y
+采用价格离散化方法替代原有的外-内逼近（OIA）+ 二进制展开方案：
+  1. 将连续价格 p 离散为 K 个候选价格水平
+  2. 预计算每个价格下的 MNL 选择概率和需求量
+  3. 用二进制选择变量 δ_k 选取最优价格
+  4. 用 McCormick 包络线性化 w_k = δ_k × x（收入项）
+
+优势：消除了 SOS2 分段逼近和二进制展开，显著减少二进制变量和约束数量。
 """
 
 from __future__ import annotations
@@ -21,9 +24,11 @@ from config import (
     C_V,
     P_MIN,
     P_MAX,
+    K_PRICE_LEVELS,
     GUROBI_TIME_LIMIT,
     BETA_1,
     BETA_2,
+    BETA_3,
     DELTA,
     BPS_POINTS,
     FLOOR_EPSILON,
@@ -36,6 +41,9 @@ from network import TSEN
 from value_function import StageValueFunction
 
 ODKey = Tuple[int, int, int]  # (origin, dest, time)
+
+
+# ==================== 旧版 OIA 辅助函数（供 select_bps.py 使用） ====================
 
 #ANCHOR: 计算 ln(P) 的最佳分段点（固定在 log(0.01)~log(1.00) 区间内）
 def bps_points(num_points: int) -> tuple[list[float], list[float]]:
@@ -86,10 +94,6 @@ def bps_points(num_points: int) -> tuple[list[float], list[float]]:
     selected = [v]
     while m > 2:
         v = pred[m, v]
-        # if v < 0:
-        #     # Fallback: evenly spaced if DP fails unexpectedly.
-        #     fallback = np.linspace(0.01, 1.00, num_points)
-        #     return fallback.tolist(), np.log(fallback).tolist()
         selected.append(v)
         m -= 1
     selected.append(0)
@@ -99,7 +103,8 @@ def bps_points(num_points: int) -> tuple[list[float], list[float]]:
     points_y = [float(np.log(x)) for x in points_x]
     return points_x, points_y
 
-# ANCHOR: 为 ln(P) 添加外-内逼近（OIA）线性约束
+
+# ANCHOR: 为 ln(P) 添加外-内逼近（OIA）线性约束（旧版，供 select_bps.py 参考）
 def _add_ln_oia(
     mdl: gp.Model,
     ln_var,
@@ -157,10 +162,17 @@ def _add_ln_oia(
     mdl.addConstr(th[M - 1] <= la[M - 2], name=f"adjM_{tag}")
 
 
-class StageOptimizer:
-    """单阶段 MILP 优化器（MNL Logit 外-内逼近线性化）。"""
+# ==================== 价格离散化优化器 ====================
 
-    # 每阶段最大新增车辆数上限（防止 fleet_upper_bound 过大导致二进制展开膨胀）
+class StageOptimizer:
+    """单阶段 MILP 优化器（价格离散化线性化）。
+
+    核心改进：将连续价格 p ∈ [P_MIN, P_MAX] 离散为 K 个候选水平，
+    预计算每个价格对应的 MNL 选择概率和需求量，
+    消除了 SOS2 外-内逼近和二进制展开，大幅减少二进制变量数。
+    """
+
+    # 每阶段最大新增车辆数上限（防止 fleet_upper_bound 过大导致模型膨胀）
     MAX_DELTA_FLEET = 200
     # 活跃 OD 最低需求阈值（低于此值的 OD 不参与优化，减少问题规模）
     OD_ACTIVE_THRESHOLD = 0.5
@@ -181,7 +193,7 @@ class StageOptimizer:
         self.prev_fleet = prev_fleet
         # ADP 训练阶段可覆盖的 Gurobi 参数
         self._time_limit = time_limit if time_limit is not None else GUROBI_TIME_LIMIT
-        self._bps = bps_override if bps_override is not None else BPS_POINTS
+        self._bps = bps_override if bps_override is not None else BPS_POINTS  # 保留接口兼容性
         self._mip_gap = mip_gap_override if mip_gap_override is not None else MIP_GAP
         if self.initial_budget < 0:
             raise ValueError("Initial budget must be non-negative.")
@@ -193,6 +205,50 @@ class StageOptimizer:
         growth_ub = self.prev_fleet + self.MAX_DELTA_FLEET
         self.fleet_upper_bound = min(budget_ub, growth_ub)
 
+    # ======================== 价格离散化预计算 ========================
+
+    @staticmethod
+    def _precompute_demands(
+        active_keys: list[ODKey],
+        od_cap: Dict[ODKey, float],
+        tau_by_key: Dict[ODKey, float],
+        price_levels: np.ndarray,
+        wom: float,
+    ) -> Tuple[Dict[ODKey, list[float]], Dict[ODKey, list[int]]]:
+        """预计算每个活跃 OD 在每个候选价格下的需求量。
+
+        对每个候选价格 p_k：
+          V_a_k = β₁·p_k·τ_ij + β₂·WOM    ← 效用函数（公式11）
+          P_k   = exp(δ·V_a_k)              ← MNL 选择概率
+          d_k   = UN_ijt · P_k              ← 期望需求量（公式13）
+
+        Returns:
+            precomp_demand:       {(i,j,t): [d_0, ..., d_{K-1}]}  连续需求
+            precomp_demand_floor: {(i,j,t): [⌊d_0⌋, ..., ⌊d_{K-1}⌋]}  整数需求
+        """
+        precomp_demand: Dict[ODKey, list[float]] = {}
+        precomp_demand_floor: Dict[ODKey, list[int]] = {}
+
+        for key in active_keys:
+            i, j, t = key
+            cap = od_cap[key]
+            tau_ij = tau_by_key[key]
+            demands = []
+            demands_floor = []
+            for pk in price_levels:
+                V_a = BETA_1 * float(pk) * tau_ij + BETA_2 * wom + BETA_3*tau_ij
+                P_choice = math.exp(DELTA * V_a)
+                P_choice = max(0.01, min(P_choice, 1.0))  # 裁剪到 [0.01, 1]
+                dk = cap * P_choice
+                demands.append(dk)
+                demands_floor.append(int(math.floor(dk)))
+            precomp_demand[key] = demands
+            precomp_demand_floor[key] = demands_floor
+
+        return precomp_demand, precomp_demand_floor
+
+    # ======================== 主求解方法（价格离散化版） ========================
+
     def solve(
         self,
         od_upper: np.ndarray,
@@ -202,7 +258,7 @@ class StageOptimizer:
         terminal_resid: bool = False,
         fixed_fleet: float | None = None,
     ) -> dict | None:
-        """求解单阶段运营利润最大化（可选嵌入 ADP 价值函数）。
+        """求解单阶段运营利润最大化（价格离散化版本）。
 
         Args:
             od_upper:       外生 OD 上界矩阵 UN[i,j,t]（Bass 扩散得到），shape (N,N,T)
@@ -214,8 +270,9 @@ class StageOptimizer:
         Returns:
             包含求解结果的字典，无可行解时返回 None。
         """
-        points_x, points_y = bps_points(self._bps)
-        m_points = len(points_x)
+        # ---- 价格离散化设置 ----
+        price_levels = np.linspace(P_MIN, P_MAX, K_PRICE_LEVELS)
+        K = len(price_levels)
 
         # 当固定车队时，确保上界足够大
         if fixed_fleet is not None:
@@ -240,8 +297,7 @@ class StageOptimizer:
             service_arc_by_key[(a.origin, a.dest, a.time_start)] = aid
 
         active_keys: list[ODKey] = []
-        od_cap: Dict[ODKey, float] = {}       #####UNijt
-        od_cap_int: Dict[ODKey, int] = {}     #####ceil(UNijt)
+        od_cap: Dict[ODKey, float] = {}       # UN_ijt
         tau_by_key: Dict[ODKey, float] = {}
 
         for key, aid in service_arc_by_key.items():
@@ -251,10 +307,14 @@ class StageOptimizer:
                 continue
             active_keys.append(key)
             od_cap[key] = cap
-            od_cap_int[key] = int(math.ceil(cap))
             tau_by_key[key] = float(self.tsen.tau[i, j])
 
         active_set = set(active_keys)
+
+        # ---- 预计算每个候选价格下的需求 ----
+        precomp_demand, precomp_demand_floor = self._precompute_demands(
+            active_keys, od_cap, tau_by_key, price_levels, wom
+        )
 
         # -------------------- Variables --------------------
         fleet_size = mdl.addVar(
@@ -278,83 +338,28 @@ class StageOptimizer:
             for arc in self.tsen.arcs
         }
 
-        # Demand-price variables on active OD keys.
-        p = {}
-        od = {}
-        od_floor = {}
+        # 价格选择变量 δ_k（二进制）和 McCormick 辅助变量 w_k（连续）
+        delta = {}
+        w = {}
         for i, j, t in active_keys:
-            p[i, j, t] = mdl.addVar(
-                vtype=GRB.CONTINUOUS,
-                lb=P_MIN,
-                ub=P_MAX,
-                name=f"p_{i}_{j}_{t}",
-            )
-            od[i, j, t] = mdl.addVar(
-                vtype=GRB.CONTINUOUS,
-                lb=0.0,
-                ub=od_cap[(i, j, t)],
-                name=f"od_{i}_{j}_{t}",
-            )
-            od_floor[i, j, t] = mdl.addVar(
-                vtype=GRB.INTEGER,
-                lb=0,
-                ub=od_cap_int[(i, j, t)],
-                name=f"od_floor_{i}_{j}_{t}",
-            )
-
-        # ---- MNL Logit 线性化辅助变量 ----
-        # LN_a = ln(P)：仅保留本平台选择概率对数项
-        LN_a: Dict[ODKey, gp.Var] = {}
-        # θ / λ 变量：用于 ln(P) 的 SOS2 分段逼近
-        theta_a = {}   # θ^a：ln(P) 的插值权重
-        lamda_a = {}   # λ^a：ln(P) 的段选择
-        for i, j, t in active_keys:
-            key = (i, j, t)
-            LN_a[key] = mdl.addVar(
-                vtype=GRB.CONTINUOUS, lb=-GRB.INFINITY, ub=0.0,
-                name=f"LNa_{i}_{j}_{t}",
-            )
-            for m in range(m_points):
-                theta_a[i, j, t, m] = mdl.addVar(
-                    vtype=GRB.CONTINUOUS, lb=0.0, name=f"tha_{i}_{j}_{t}_{m}"
+            for k in range(K):
+                delta[i, j, t, k] = mdl.addVar(
+                    vtype=GRB.BINARY,
+                    name=f"delta_{i}_{j}_{t}_{k}",
                 )
-            for m in range(m_points - 1):
-                lamda_a[i, j, t, m] = mdl.addVar(
-                    vtype=GRB.BINARY, name=f"la_{i}_{j}_{t}_{m}"
+                w[i, j, t, k] = mdl.addVar(
+                    vtype=GRB.CONTINUOUS,
+                    lb=0.0,
+                    ub=float(fleet_ub_local),
+                    name=f"w_{i}_{j}_{t}_{k}",
                 )
-
-        # Binary decomposition vars for x_M and z = p * y.
-        bit_weights: Dict[Tuple[int, int, int, int], int] = {}
-        bit_index_by_key: Dict[ODKey, list[Tuple[int, int, int, int]]] = {}
-        for i, j, t in active_keys:
-            ub_int = min(fleet_ub_local, int(math.floor(od_cap[(i, j, t)]))) 
-            n = int(math.floor(math.log2(ub_int + 1)))
-            weights = [2**k for k in range(n)]
-            last_weight = ub_int - 2**n + 1
-            if last_weight > 0:
-                weights.append(last_weight)
-
-            bit_ids = []
-            for k, w in enumerate(weights):
-                idx = (i, j, t, k)
-                bit_weights[idx] = int(w)
-                bit_ids.append(idx)
-            bit_index_by_key[(i, j, t)] = bit_ids
-
-        y = mdl.addVars(list(bit_weights.keys()), vtype=GRB.BINARY, name="y")
-        z = mdl.addVars(
-            list(bit_weights.keys()),
-            vtype=GRB.CONTINUOUS,
-            lb=0.0,
-            name="z", 
-        )
 
         # -------------------- Constraints --------------------
         mdl.addConstr(
             C_V * fleet_size <= self.initial_budget,
             name="stage_budget_cap",
         )
-        
+
         # Source and sink flow totals.
         mdl.addConstr(
             gp.quicksum(x[aid] for aid in self.tsen.source_arcs) == fleet_size,
@@ -380,70 +385,47 @@ class StageOptimizer:
             if key not in active_set:
                 mdl.addConstr(x[aid] == 0, name=f"inactive_service_{aid}")
 
-        # ==================== MNL Logit 外-内逼近线性化 ====================
-        # 数学模型公式 (11)-(13) + 论文 Guo et al. (2022) 公式 (8c)-(9l)
-        #
+        # ==================== 价格离散化约束 ====================
         # 对每个活跃 OD 对 (i,j,t)：
-        #   P   = od / od_cap              ← 选择本平台的概率
-        #   V_a = β₁·p·τ + β₂·WOM         ← 本平台效用（公式11）
-        #   ln(P) = δ·V_a                  ← 仅保留分子项后的连接关系
-        #   D   = UN · P                   ← 实际需求（公式13）
-        #
-        # ln(P) 用外-内逼近做分段线性化。
+        #   1. 从 K 个候选价格中选择唯一一个（Σ δ_k = 1）
+        #   2. 服务量 x ≤ 所选价格对应的需求上限 ⌊d_k⌋
+        #   3. McCormick 包络线性化 w_k = δ_k × x（用于收入计算）
         # ================================================================
         for i, j, t in active_keys:
             key = (i, j, t)
             aid = service_arc_by_key[key]
-            cap = od_cap[key]
+            d_floors = precomp_demand_floor[key]
 
-            # P = od/cap（选择概率）
-            P_expr = od[key] / cap
-
-            # 效用函数（公式11）：V_a = β₁·p·τ + β₂·WOM
-            V_a_expr = BETA_1 * p[key] * tau_by_key[key] + BETA_2 * wom
-
-            # ---- Logit 连接约束（公式8c）----
-            # ln(P) = δ · V_a
+            # 唯一价格选择约束
             mdl.addConstr(
-                LN_a[key] == DELTA * V_a_expr,
-                name=f"logit_{i}_{j}_{t}",
+                gp.quicksum(delta[i, j, t, k] for k in range(K)) == 1,
+                name=f"price_select_{i}_{j}_{t}",
             )
 
-            # ---- 对 ln(P) 做外-内逼近 ----
-            _add_ln_oia(
-                mdl, LN_a[key], P_expr,
-                {m: theta_a[i, j, t, m] for m in range(m_points)},
-                {m: lamda_a[i, j, t, m] for m in range(m_points - 1)},
-                points_x, points_y, m_points, f"a_{i}_{j}_{t}",
-            )
-
-            # ---- 需求整数化约束（不变）----
-            mdl.addConstr(od_floor[key] <= od[key], name=f"od_floor_lb_{i}_{j}_{t}")
+            # 服务量 ≤ 所选价格对应的整数需求上限
             mdl.addConstr(
-                od[key] <= od_floor[key] + 1.0 - FLOOR_EPSILON,
-                name=f"od_floor_ub_{i}_{j}_{t}",
-            )
-            mdl.addConstr(x[aid] <= od_floor[key], name=f"service_dem_{aid}")
-
-        # x_M binary decomposition and z = p*y big-M linearization.
-        for i, j, t in active_keys:
-            key = (i, j, t)
-            aid = service_arc_by_key[key]
-            bit_ids = bit_index_by_key[key]
-
-            # TODO: x_decomp 
-            mdl.addConstr(
-                x[aid] == gp.quicksum(bit_weights[idx] * y[idx] for idx in bit_ids),
-                name=f"x_decomp_{i}_{j}_{t}",
+                x[aid] <= gp.quicksum(
+                    d_floors[k] * delta[i, j, t, k] for k in range(K)
+                ),
+                name=f"demand_cap_{i}_{j}_{t}",
             )
 
-            for idx in bit_ids:
-                mdl.addConstr(z[idx] >= P_MIN * y[idx], name=f"z_lb_{idx}")  #####better
-                mdl.addConstr(z[idx] <= P_MAX * y[idx], name=f"z_ub_{idx}")
-                mdl.addConstr(z[idx] <= p[key], name=f"z_pr_{idx}")
+            # McCormick 包络：w_k = δ_k × x_ijt
+            for k in range(K):
+                # w_k ≤ UB × δ_k（δ_k=0 时 w_k=0）
                 mdl.addConstr(
-                    z[idx] >= p[key] + P_MAX * (y[idx] - 1.0),
-                    name=f"z_link_{idx}",
+                    w[i, j, t, k] <= fleet_ub_local * delta[i, j, t, k],
+                    name=f"mc_ub1_{i}_{j}_{t}_{k}",
+                )
+                # w_k ≤ x（w_k 不超过实际流量）
+                mdl.addConstr(
+                    w[i, j, t, k] <= x[aid],
+                    name=f"mc_ub2_{i}_{j}_{t}_{k}",
+                )
+                # w_k ≥ x - UB×(1-δ_k)（δ_k=1 时 w_k ≥ x）
+                mdl.addConstr(
+                    w[i, j, t, k] >= x[aid] - fleet_ub_local * (1 - delta[i, j, t, k]),
+                    name=f"mc_lb_{i}_{j}_{t}_{k}",
                 )
 
         # -------------------- WOM post-decision state (eq.14) --------------------
@@ -451,10 +433,15 @@ class StageOptimizer:
             vtype=GRB.CONTINUOUS, lb=-GRB.INFINITY, name="wom_post"
         )
         served_expr = gp.quicksum(
-            x[service_arc_by_key[k]] for k in active_keys
+            x[service_arc_by_key[key]] for key in active_keys
         )
+        # 未满足需求 = 所选价格下的期望需求 - 实际服务量
         unmet_expr = gp.quicksum(
-            od[k] - x[service_arc_by_key[k]] for k in active_keys
+            gp.quicksum(
+                precomp_demand[key][k] * delta[key[0], key[1], key[2], k]
+                for k in range(K)
+            ) - x[service_arc_by_key[key]]
+            for key in active_keys
         )
         mdl.addConstr(
             wom_post == wom + LAMBDA_1 * served_expr - LAMBDA_2 * unmet_expr,
@@ -462,9 +449,13 @@ class StageOptimizer:
         )
 
         # -------------------- Objective --------------------
+        # 收入 = Σ τ_ij × Σ_k (p_k × w_k)，其中 w_k = δ_k × x
         revenue = gp.quicksum(
             tau_by_key[key]
-            * gp.quicksum(bit_weights[idx] * z[idx] for idx in bit_index_by_key[key])
+            * gp.quicksum(
+                float(price_levels[k]) * w[key[0], key[1], key[2], k]
+                for k in range(K)
+            )
             for key in active_keys
         )
         move_cost = gp.quicksum(
@@ -473,8 +464,7 @@ class StageOptimizer:
         )
         fleet_cost = C_V * fleet_size
 
-        # TODO: ---- 阶段结束后资金非负约束 ----
-        # budget - C_V * fleet + (revenue - move_cost) >= 0
+        # ---- 阶段结束后资金非负约束 ----
         mdl.addConstr(
             self.initial_budget + revenue - move_cost - fleet_cost >= 0,
             name="end_budget_non_negative",
@@ -515,10 +505,14 @@ class StageOptimizer:
         od_floor_sol = np.zeros_like(od_upper, dtype=float)
 
         for i, j, t in active_keys:
-            prices[i, j, t] = p[i, j, t].X
-            od_sol[i, j, t] = od[i, j, t].X
-            od_floor_sol[i, j, t] = od_floor[i, j, t].X
-
+            key = (i, j, t)
+            # 从 δ 选择变量中提取所选价格和对应需求
+            for k in range(K):
+                if delta[i, j, t, k].X > 0.5:
+                    prices[i, j, t] = float(price_levels[k])
+                    od_sol[i, j, t] = precomp_demand[key][k]
+                    od_floor_sol[i, j, t] = float(precomp_demand_floor[key][k])
+                    break
 
         status_map = {
             GRB.OPTIMAL: "OPTIMAL",
@@ -575,7 +569,7 @@ class StageOptimizer:
         fixed_fleet: float | None = None,
         return_details: bool = False,
     ) -> float | dict | None:
-        """求解 LP 松弛版本，返回纯当期运营利润目标值。
+        """求解 LP 松弛版本（价格离散化），返回纯当期运营利润目标值。
 
         所有整数/二进制变量松弛为连续变量，用于快速估计边际价值。
         不嵌入价值函数或终端残值，仅计算当期运营利润 E_Z。
@@ -588,8 +582,8 @@ class StageOptimizer:
         Returns:
             LP 最优目标值（float），无可行解时返回 None
         """
-        points_x, points_y = bps_points(self._bps)
-        m_points = len(points_x)
+        price_levels = np.linspace(P_MIN, P_MAX, K_PRICE_LEVELS)
+        K = len(price_levels)
 
         mdl = gp.Model(f"Stage_{self.stage}_LP_relax")
         mdl.setParam("OutputFlag", 0)
@@ -617,7 +611,6 @@ class StageOptimizer:
 
         active_keys: list[ODKey] = []
         od_cap: Dict[ODKey, float] = {}
-        od_cap_int: Dict[ODKey, int] = {}
         tau_by_key: Dict[ODKey, float] = {}
 
         for key, aid in service_arc_by_key.items():
@@ -627,10 +620,14 @@ class StageOptimizer:
                 continue
             active_keys.append(key)
             od_cap[key] = cap
-            od_cap_int[key] = int(math.ceil(cap))
             tau_by_key[key] = float(self.tsen.tau[i, j])
 
         active_set = set(active_keys)
+
+        # ---- 预计算需求 ----
+        precomp_demand, precomp_demand_floor = self._precompute_demands(
+            active_keys, od_cap, tau_by_key, price_levels, wom
+        )
 
         # ---- 弧流变量（连续） ----
         x = {
@@ -641,74 +638,20 @@ class StageOptimizer:
             for arc in self.tsen.arcs
         }
 
-        # ---- 需求-价格变量 ----
-        p = {}
-        od = {}
-        od_floor = {}
+        # ---- 价格选择变量（LP 松弛：连续 [0,1]） ----
+        delta = {}
+        w = {}
         for i, j, t in active_keys:
-            p[i, j, t] = mdl.addVar(
-                vtype=GRB.CONTINUOUS, lb=P_MIN, ub=P_MAX,
-                name=f"p_{i}_{j}_{t}",
-            )
-            od[i, j, t] = mdl.addVar(
-                vtype=GRB.CONTINUOUS, lb=0.0, ub=od_cap[(i, j, t)],
-                name=f"od_{i}_{j}_{t}",
-            )
-            od_floor[i, j, t] = mdl.addVar(
-                vtype=GRB.CONTINUOUS, lb=0,
-                ub=od_cap_int[(i, j, t)],
-                name=f"od_floor_{i}_{j}_{t}",
-            )
-
-        # ---- MNL Logit 辅助变量（连续） ----
-        LN_a: Dict[ODKey, gp.Var] = {}
-        theta_a = {}
-        lamda_a = {}
-        for i, j, t in active_keys:
-            key = (i, j, t)
-            LN_a[key] = mdl.addVar(
-                vtype=GRB.CONTINUOUS, lb=-GRB.INFINITY, ub=0.0,
-                name=f"LNa_{i}_{j}_{t}",
-            )
-            for m in range(m_points):
-                theta_a[i, j, t, m] = mdl.addVar(
-                    vtype=GRB.CONTINUOUS, lb=0.0,
-                    name=f"tha_{i}_{j}_{t}_{m}",
-                )
-            for m in range(m_points - 1):
-                lamda_a[i, j, t, m] = mdl.addVar(
+            for k in range(K):
+                delta[i, j, t, k] = mdl.addVar(
                     vtype=GRB.CONTINUOUS, lb=0.0, ub=1.0,
-                    name=f"la_{i}_{j}_{t}_{m}",
+                    name=f"delta_{i}_{j}_{t}_{k}",
                 )
-
-        # ---- 二进制展开变量（松弛为连续） ----
-        bit_weights: Dict[Tuple[int, int, int, int], int] = {}
-        bit_index_by_key: Dict[ODKey, list[Tuple[int, int, int, int]]] = {}
-        for i, j, t in active_keys:
-            ub_int = min(max(fleet_ub, 1), int(math.floor(od_cap[(i, j, t)])))
-            n = int(math.floor(math.log2(max(ub_int, 1) + 1)))
-            weights = [2**k for k in range(n)]
-            last_weight = ub_int - 2**n + 1
-            if last_weight > 0:
-                weights.append(last_weight)
-            if not weights:
-                weights = [1]
-
-            bit_ids = []
-            for k, w in enumerate(weights):
-                idx = (i, j, t, k)
-                bit_weights[idx] = int(w)
-                bit_ids.append(idx)
-            bit_index_by_key[(i, j, t)] = bit_ids
-
-        y = mdl.addVars(
-            list(bit_weights.keys()), vtype=GRB.CONTINUOUS,
-            lb=0.0, ub=1.0, name="y",
-        )
-        z = mdl.addVars(
-            list(bit_weights.keys()), vtype=GRB.CONTINUOUS,
-            lb=0.0, name="z",
-        )
+                w[i, j, t, k] = mdl.addVar(
+                    vtype=GRB.CONTINUOUS, lb=0.0,
+                    ub=float(max(fleet_ub, 1)),
+                    name=f"w_{i}_{j}_{t}_{k}",
+                )
 
         # -------------------- 约束 --------------------
         mdl.addConstr(
@@ -735,55 +678,43 @@ class StageOptimizer:
             if key not in active_set:
                 mdl.addConstr(x[aid] == 0, name=f"inactive_service_{aid}")
 
-        # ---- MNL Logit OIA 约束 ----
+        # ---- 价格离散化约束 ----
         for i, j, t in active_keys:
             key = (i, j, t)
             aid = service_arc_by_key[key]
-            cap = od_cap[key]
-            P_expr = od[key] / cap
-            V_a_expr = BETA_1 * p[key] * tau_by_key[key] + BETA_2 * wom
-            mdl.addConstr(
-                LN_a[key] == DELTA * V_a_expr,
-                name=f"logit_{i}_{j}_{t}",
-            )
-            _add_ln_oia(
-                mdl, LN_a[key], P_expr,
-                {m: theta_a[i, j, t, m] for m in range(m_points)},
-                {m: lamda_a[i, j, t, m] for m in range(m_points - 1)},
-                points_x, points_y, m_points, f"a_{i}_{j}_{t}",
-            )
-            mdl.addConstr(od_floor[key] <= od[key], name=f"od_floor_lb_{i}_{j}_{t}")
-            mdl.addConstr(
-                od[key] <= od_floor[key] + 1.0 - FLOOR_EPSILON,
-                name=f"od_floor_ub_{i}_{j}_{t}",
-            )
-            mdl.addConstr(x[aid] <= od_floor[key], name=f"service_dem_{aid}")
+            d_floors = precomp_demand_floor[key]
 
-        # ---- z = p*y 线性化约束 ----
-        for i, j, t in active_keys:
-            key = (i, j, t)
-            aid = service_arc_by_key[key]
-            bit_ids = bit_index_by_key[key]
             mdl.addConstr(
-                x[aid] == gp.quicksum(
-                    bit_weights[idx] * y[idx] for idx in bit_ids
-                ),
-                name=f"x_decomp_{i}_{j}_{t}",
+                gp.quicksum(delta[i, j, t, k] for k in range(K)) == 1,
+                name=f"price_select_{i}_{j}_{t}",
             )
-            for idx in bit_ids:
-                mdl.addConstr(z[idx] >= P_MIN * y[idx], name=f"z_lb_{idx}")
-                mdl.addConstr(z[idx] <= P_MAX * y[idx], name=f"z_ub_{idx}")
-                mdl.addConstr(z[idx] <= p[key], name=f"z_pr_{idx}")
+            mdl.addConstr(
+                x[aid] <= gp.quicksum(
+                    d_floors[k] * delta[i, j, t, k] for k in range(K)
+                ),
+                name=f"demand_cap_{i}_{j}_{t}",
+            )
+            for k in range(K):
+                ub_val = max(fleet_ub, 1)
                 mdl.addConstr(
-                    z[idx] >= p[key] + P_MAX * (y[idx] - 1.0),
-                    name=f"z_link_{idx}",
+                    w[i, j, t, k] <= ub_val * delta[i, j, t, k],
+                    name=f"mc_ub1_{i}_{j}_{t}_{k}",
+                )
+                mdl.addConstr(
+                    w[i, j, t, k] <= x[aid],
+                    name=f"mc_ub2_{i}_{j}_{t}_{k}",
+                )
+                mdl.addConstr(
+                    w[i, j, t, k] >= x[aid] - ub_val * (1 - delta[i, j, t, k]),
+                    name=f"mc_lb_{i}_{j}_{t}_{k}",
                 )
 
         # -------------------- 目标函数（纯运营利润） --------------------
         revenue = gp.quicksum(
             tau_by_key[key]
             * gp.quicksum(
-                bit_weights[idx] * z[idx] for idx in bit_index_by_key[key]
+                float(price_levels[k]) * w[key[0], key[1], key[2], k]
+                for k in range(K)
             )
             for key in active_keys
         )
@@ -812,11 +743,17 @@ class StageOptimizer:
 
         if return_details:
             served_val = sum(
-                x[service_arc_by_key[k]].X for k in active_keys
+                x[service_arc_by_key[key]].X for key in active_keys
             )
-            unmet_val = max(0.0, sum(
-                od[k].X - x[service_arc_by_key[k]].X for k in active_keys
-            ))
+            # 从选择的价格中计算总需求
+            od_selected = sum(
+                sum(
+                    precomp_demand[key][k] * delta[key[0], key[1], key[2], k].X
+                    for k in range(K)
+                )
+                for key in active_keys
+            )
+            unmet_val = max(0.0, od_selected - served_val)
             wom_post_val = wom + LAMBDA_1 * served_val - LAMBDA_2 * unmet_val
             return {
                 'profit': float(mdl.ObjVal),

@@ -16,14 +16,16 @@ C_V = 150.0             #### 车队固定持有成本 c_v（元/辆/阶段）
 E_GIVE = [30000, 30000, 30000, 30000, 30000, 30000]  # 各阶段外部投入 E_give^Z（元）
 # ==================== 定价参数 ====================
 P_MIN = 5.0             # 最低单价 P_min（元/时段）
-P_MAX = 15.0             # 最高单价 P_max（元/时段）
+P_MAX = 15.0            # 最高单价 P_max（元/时段）
+K_PRICE_LEVELS = 11      # 价格离散化水平数 K
 
 
 # ==================== MNL 行为参数 ====================
-BETA_1 = -0.28           # 价格敏感系数 β₁（负值：价格↑ → 效用↓）
-BETA_2 = 0.16            # 口碑敏感系数 β₂
-DELTA = 0.4             # Logit 尺度参数 δ
-# V_O_VAL = -2.0           # 竞品平台初始效用定值 V_o
+BETA_1 = -0.22           # 价格敏感系数 β₁（负值：价格↑ → 效用↓）
+BETA_2 = 0.05            # 口碑敏感系数 β₂
+BETA_3 = 0.6             #行程时间系数 β₃
+DELTA = 0.5             # Logit 尺度参数 δ
+
 
 # ==================== WOM 口碑参数 ====================
 LAMBDA_1 = 0.002         # 正反馈系数 λ₁（服务完成量）
@@ -40,7 +42,7 @@ CONV_TOL = 1e-4         # 收敛阈值（目标值相对变化）
 GUROBI_TIME_LIMIT = 600 # Gurobi 求解时间限制（秒）
 
 # 分段线性化断点数量（BPS）
-BPS_POINTS = 5    ######5很快，但解不好；10很慢但解好
+BPS_POINTS = 5    # 旧版 OIA 方案参数，价格离散化方案不再使用
 
 # 需求整数化近似约束精度：od_floor <= od <= od_floor + 1 - eps
 FLOOR_EPSILON = 1e-3
@@ -55,12 +57,12 @@ ALPHA_INIT = 0.5             # 初始学习率 α₀
 ALPHA_DECAY = "harmonic"     # 学习率衰减策略："harmonic" (α₀/n) 或 "fixed"
 N_ADP_ITER = 30              # ADP 外层训练总迭代次数（仅 TRAINING_PHASES 为空时使用）
 C_RESID = 60.0               # 终端车辆残值系数（元/辆），V̄_4 = c_resid · F_4
-VF_INIT_CONSERVATIVE = 0.4   # 初始斜率保守因子：LP 估计偏乐观，乘以此系数抑制前几轮过度扩张
+VF_INIT_CONSERVATIVE = 0.05   # 初始斜率保守因子：LP 估计偏乐观，乘以此系数抑制前几轮过度扩张
 
 # PWL 价值函数断点配置
 VF_FLEET_SEGMENTS = 20        # 车队维度分段数 K_F
 VF_WOM_SEGMENTS = 20          # 口碑维度分段数 K_W
-VF_FLEET_RANGE = (0, 350)    # 车队 PWL 断点范围 [F_min, F_max]
+VF_FLEET_RANGE = (0, 400)    # 车队 PWL 断点范围 [F_min, F_max]
 VF_WOM_RANGE = (0, 20.0)  # 口碑 PWL 断点范围 [WOM_min, WOM_max]
 
 # 分阶段训练配置（按顺序执行，每阶段覆盖 Gurobi 参数以加速前期训练）
