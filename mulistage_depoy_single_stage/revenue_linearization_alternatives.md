@@ -48,8 +48,8 @@ flowchart LR
 对每个活跃 OD 对 (i,j,t)，给定 K 个候选价格 $p_1 < p_2 < \cdots < p_K$：
 
 **预计算（建模前完成，不产生变量）**：
-$$V_k = \beta_1 \cdot p_k \cdot \tau_{ij} + \beta_2 \cdot \text{WOM} \quad \forall k$$
-$$P_k = \exp(\delta \cdot V_k) \quad \forall k$$
+$$V_k = \beta_1 \cdot p_k \cdot \tau_{ij} + \beta_2 \cdot \text{WOM} + \beta_3 \cdot \tau_{ij} \quad \forall k$$
+$$P_k = \exp(\delta \cdot V_k) \quad \forall k$$（可以增加竞争平台效用）
 $$d_k = \text{UN}_{ijt} \cdot P_k, \quad \bar{d}_k = \lfloor d_k \rfloor \quad \forall k$$
 
 **模型变量与约束**：
