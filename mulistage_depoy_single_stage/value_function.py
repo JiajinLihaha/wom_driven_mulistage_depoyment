@@ -2,18 +2,26 @@
 分段线性价值函数模块
 ======================
 提供一维凹分段线性价值函数（PiecewiseLinearVF）及
-阶段级组合价值函数（StageValueFunction）。
+Family of PWL 价值函数（FamilyPWLValueFunction）。
 
 核心特性：
-  - 可分离假设：V̄(F, WOM) = V̄^F(F) + V̄^W(WOM)
-  - 凹性保证：斜率单调递减，max 问题中无需额外二元变量
+  - Family of PWL：V̄_z(F, WOM) = V̄_z^{ω}(F)，其中 ω = bin(WOM)
+  - WOM 作为离散区间索引选择不同的车队 PWL，而非独立维度
+  - 凹性保证：每套车队 PWL 的斜率单调递减
   - Gurobi MILP 嵌入：通过辅助增量变量 δ_k 实现
+
+增强特性（自适应断点 + 局部步长）：
+  - 分段局部步长：每段独立维护访问计数 n_k，步长 α_k = α₀ / n_k
+  - 曲率自适应断点细化：相邻段斜率差超阈值时在中点插入新断点
+  - 动态范围扩展：操作点接近上限时自动追加高端分段
+  - 目标段宽驱动的初始断点创建
 """
 
 from __future__ import annotations
 
 import copy
-from typing import List, Optional
+import math
+from typing import List, Optional, Tuple
 
 import numpy as np
 import gurobipy as gp
@@ -28,6 +36,9 @@ class PiecewiseLinearVF:
 
     其中 breakpoints = [s^{(0)}, ..., s^{(K)}]，slopes = [v_1, ..., v_K]。
     凹性要求 v_1 >= v_2 >= ... >= v_K。
+
+    局部步长：每段维护独立访问计数 visit_counts[k]，
+    步长 α_k = alpha_init / visit_counts[k]。
     """
 
     def __init__(
@@ -35,12 +46,14 @@ class PiecewiseLinearVF:
         breakpoints: List[float],
         slopes: Optional[List[float]] = None,
         intercept: float = 0.0,
+        alpha_init: float = 0.5,
     ):
         """
         Args:
             breakpoints: K+1 个递增断点 [s^(0), s^(1), ..., s^(K)]
             slopes:      K 个段斜率 [v_1, ..., v_K]，默认全零
             intercept:   截距 v_0
+            alpha_init:  分段局部步长的初始学习率 α₀
         """
         self.breakpoints = list(breakpoints)
         n_seg = len(self.breakpoints) - 1
@@ -57,6 +70,10 @@ class PiecewiseLinearVF:
             self.slopes = list(slopes)
 
         self.intercept = intercept
+        self.alpha_init = alpha_init
+
+        # 分段局部步长：每段独立访问计数，初始为 1（避免除零）
+        self.visit_counts: List[int] = [1] * n_seg
 
     @property
     def n_segments(self) -> int:
@@ -115,30 +132,53 @@ class PiecewiseLinearVF:
         )
         return value_expr
 
-    # ======================== 斜率更新 ========================
+    # ======================== 斜率更新（分段局部步长） ========================
 
-    def update_slopes(self, observed_marginals: List[float], alpha: float):
-        """用观测边际价值平滑更新斜率并投影保持凹性。
+    def update_slopes(
+        self,
+        observed_marginals: List[float],
+        updated_mask: List[bool],
+    ):
+        """用观测边际价值和分段局部步长平滑更新斜率并投影保持凹性。
 
-        更新规则：v_k^{new} = (1 - α) · v_k^{old} + α · v̂_k
+        只对 updated_mask[k] == True 的段执行更新：
+          - 递增访问计数 n_k += 1
+          - 计算局部步长 α_k = α₀ / n_k
+          - 平滑更新 v_k^{new} = (1 - α_k) · v_k^{old} + α_k · v̂_k
+
+        updated_mask[k] == False 的段保持当前斜率不变（不递增计数）。
 
         Args:
             observed_marginals: 各段观测到的边际价值 [v̂_1, ..., v̂_K]
-            alpha:              步长/学习率
+                               （未更新段的值会被忽略）
+            updated_mask:       各段是否有新样本的布尔列表
         """
         if len(observed_marginals) != self.n_segments:
             raise ValueError(
                 f"观测值数量 ({len(observed_marginals)}) != 分段数 ({self.n_segments})"
             )
-        for k in range(self.n_segments):
-            self.slopes[k] = (
-                (1.0 - alpha) * self.slopes[k] + alpha * observed_marginals[k]
+        if len(updated_mask) != self.n_segments:
+            raise ValueError(
+                f"更新掩码长度 ({len(updated_mask)}) != 分段数 ({self.n_segments})"
             )
+
+        for k in range(self.n_segments):
+            if updated_mask[k]:
+                # 递增访问计数
+                self.visit_counts[k] += 1
+                # 计算局部步长
+                alpha_k = self.alpha_init / self.visit_counts[k]
+                # 平滑更新
+                self.slopes[k] = (
+                    (1.0 - alpha_k) * self.slopes[k]
+                    + alpha_k * observed_marginals[k]
+                )
+            # else: 保持当前斜率和计数不变
+
         self._project_concave()
 
     def _project_concave(self):
-        # HACK: 确保斜率序列单调递——PAVA逆序投影 (待优化)
-        """PAVA（Pool Adjacent Violators Algorithm）逆序投影 (待优化)
+        """PAVA（Pool Adjacent Violators Algorithm）逆序投影
 
         确保斜率序列单调递减：v_1 >= v_2 >= ... >= v_K
         """
@@ -170,6 +210,89 @@ class PiecewiseLinearVF:
             result.extend([avg] * count)
         self.slopes = result
 
+    # ======================== 自适应断点细化 ========================
+
+    def refine_breakpoints(
+        self,
+        slope_diff_threshold: float = 5.0,
+        max_segments: int = 40,
+        min_seg_width: float = 3.0,
+    ) -> int:
+        """基于相邻段斜率差自适应插入新断点（曲率驱动细化）。
+
+        遍历相邻段，若 |v_k - v_{k+1}| > threshold 且段宽 > 2 * min_width，
+        在该段中点插入新断点。新段继承原段的斜率和访问计数。
+
+        Args:
+            slope_diff_threshold: 斜率差阈值（绝对值），超过则触发细化
+            max_segments:         断点数上限，超过则停止
+            min_seg_width:        最小段宽，段宽不足则不细化
+
+        Returns:
+            实际插入的新断点数量
+        """
+        n_inserted = 0
+        k = 0
+        while k < self.n_segments - 1:
+            if self.n_segments >= max_segments:
+                break  # 达到上限
+
+            slope_diff = abs(self.slopes[k] - self.slopes[k + 1])
+            seg_width = self.breakpoints[k + 1] - self.breakpoints[k]
+
+            if slope_diff > slope_diff_threshold and seg_width > 2 * min_seg_width:
+                # 在段 k 的中点插入新断点（取整数）
+                mid_point = int(round((self.breakpoints[k] + self.breakpoints[k + 1]) / 2.0))
+                # 确保中点不与已有断点重复
+                if mid_point == self.breakpoints[k] or mid_point == self.breakpoints[k + 1]:
+                    k += 1
+                    continue
+                self.breakpoints.insert(k + 1, mid_point)
+
+                # 新段继承原段斜率（两个子段都用原斜率，PAVA 会处理）
+                self.slopes.insert(k + 1, self.slopes[k])
+
+                # 新段继承原段的访问计数
+                self.visit_counts.insert(k + 1, self.visit_counts[k])
+
+                n_inserted += 1
+                k += 2  # 跳过新插入的段
+            else:
+                k += 1
+
+        return n_inserted
+
+    # ======================== 动态范围扩展 ========================
+
+    def extend_range(self, new_max: float, n_new_segments: int = 5):
+        """在高端追加分段，扩展断点范围。
+
+        新追加的分段继承当前最后一段的斜率，访问计数为 1（确保首次更新用大步长）。
+
+        Args:
+            new_max:        新的上界
+            n_new_segments: 追加的分段数
+        """
+        current_max = self.breakpoints[-1]
+        if new_max <= current_max:
+            return  # 无需扩展
+
+        # 在 [current_max, new_max] 均匀分段（取整数）
+        new_max_int = int(round(new_max))
+        current_max_int = int(round(current_max))
+        if new_max_int <= current_max_int:
+            return
+        new_bps = list(np.linspace(current_max_int, new_max_int, n_new_segments + 1))
+        new_bps = sorted(set(int(round(b)) for b in new_bps))  # 去重 + 取整
+        last_slope = self.slopes[-1] if self.slopes else 0.0
+
+        # 追加（跳过与当前最后一个重复的点）
+        for bp in new_bps:
+            if bp > self.breakpoints[-1]:
+                self.breakpoints.append(bp)
+                self.slopes.append(last_slope)
+                self.visit_counts.append(1)  # 新段初始计数 = 1
+
     # ======================== 纯 Python 求值 ========================
 
     def evaluate(self, state_val: float) -> float:
@@ -185,62 +308,150 @@ class PiecewiseLinearVF:
         return val
 
     def copy(self) -> "PiecewiseLinearVF":
-        """深拷贝"""
-        return PiecewiseLinearVF(
+        """深拷贝（包括 visit_counts 和 alpha_init）"""
+        new_vf = PiecewiseLinearVF(
             breakpoints=list(self.breakpoints),
             slopes=list(self.slopes),
             intercept=self.intercept,
+            alpha_init=self.alpha_init,
         )
+        new_vf.visit_counts = list(self.visit_counts)
+        return new_vf
 
 
-class StageValueFunction:
-    """阶段级组合价值函数：V̄_Z(F, WOM) = V̄^F(F) + V̄^W(WOM)"""
+class FamilyPWLValueFunction:
+    """Family of PWL 价值函数：按 WOM 区间索引选择不同的车队 PWL。
+
+    V̄_z(F, WOM) = V̄_z^{ω}(F)
+    其中 ω = bin_index(WOM, wom_bin_edges)
+
+    将 WOM 域通过 M-1 个分割点划分为 M 个区间：
+        (-∞, w1), [w1, w2), ..., [w_{M-1}, +∞)
+    每个区间维护一套独立的车队分段线性价值函数。
+
+    Attributes:
+        wom_bin_edges: M-1 个内部分割点（排序后）
+        fleet_vfs:     M 个 PiecewiseLinearVF，每个对应一个 WOM 区间
+        n_bins:        WOM 区间数 M
+    """
 
     def __init__(
         self,
-        vf_fleet: PiecewiseLinearVF,
-        vf_wom: PiecewiseLinearVF,
+        wom_bin_edges: List[float],
+        fleet_vfs: List[PiecewiseLinearVF],
     ):
-        self.vf_fleet = vf_fleet
-        self.vf_wom = vf_wom
+        """
+        Args:
+            wom_bin_edges: M-1 个内部分割点，如 [w1, w2] → 3 个区间
+            fleet_vfs:     M 个车队 PWL，与区间一一对应
+        """
+        n_bins = len(wom_bin_edges) + 1
+        if len(fleet_vfs) != n_bins:
+            raise ValueError(
+                f"fleet_vfs 数量 ({len(fleet_vfs)}) 必须等于区间数 "
+                f"({n_bins} = {len(wom_bin_edges)} 分割点 + 1)"
+            )
+        self.wom_bin_edges = sorted(wom_bin_edges)
+        self.fleet_vfs = fleet_vfs
+        self.n_bins = n_bins
+
+    def get_wom_bin(self, wom: float) -> int:
+        """根据 WOM 值返回区间索引 ω ∈ {0, 1, ..., M-1}。
+
+        区间定义：
+            ω=0:   wom < wom_bin_edges[0]
+            ω=k:   wom_bin_edges[k-1] <= wom < wom_bin_edges[k]
+            ω=M-1: wom >= wom_bin_edges[-1]
+        """
+        for k, edge in enumerate(self.wom_bin_edges):
+            if wom < edge:
+                return k
+        return self.n_bins - 1
+
+    def get_active_vf(self, wom: float) -> PiecewiseLinearVF:
+        """返回当前 WOM 对应的车队 PWL。"""
+        return self.fleet_vfs[self.get_wom_bin(wom)]
 
     def add_to_model(
         self,
         mdl: gp.Model,
         fleet_var: gp.Var,
-        wom_var: gp.Var,
+        wom: float,
         gamma: float,
         prefix: str,
     ) -> gp.LinExpr:
-        """向 Gurobi 模型追加可分离 PWL 价值函数项。
+        """向 Gurobi 模型嵌入当前 WOM 区间对应的车队 PWL。
 
-        返回 γ · [V̄^F(fleet) + V̄^W(wom)] 的线性表达式。
+        使用 pre-decision WOM 值确定区间索引，只嵌入对应的
+        一套车队 PWL 约束和变量。
+
+        Args:
+            mdl:       Gurobi 模型对象
+            fleet_var: 代表车队规模的 Gurobi 变量
+            wom:       pre-decision WOM 值（float 标量，非 Gurobi 变量）
+            gamma:     折扣因子
+            prefix:    约束/变量命名前缀
+
+        Returns:
+            代表 γ · V̄^ω(fleet) 的线性表达式
         """
-        expr_f = self.vf_fleet.add_to_model(mdl, fleet_var, f"{prefix}_F")
-        expr_w = self.vf_wom.add_to_model(mdl, wom_var, f"{prefix}_W")
-        return gamma * (expr_f + expr_w)
+        omega = self.get_wom_bin(wom)
+        vf = self.fleet_vfs[omega]
+        expr_f = vf.add_to_model(mdl, fleet_var, f"{prefix}_w{omega}")
+        return gamma * expr_f
 
-    def evaluate(self, fleet_val: float, wom_val: float) -> float:
-        """纯 Python 计算组合价值"""
-        return self.vf_fleet.evaluate(fleet_val) + self.vf_wom.evaluate(wom_val)
+    def evaluate(self, fleet_val: float, wom: float) -> float:
+        """纯 Python 计算 V̄^ω(fleet)，用于日志和调试。"""
+        return self.get_active_vf(wom).evaluate(fleet_val)
 
-    def copy(self) -> "StageValueFunction":
-        """深拷贝"""
-        return StageValueFunction(
-            vf_fleet=self.vf_fleet.copy(),
-            vf_wom=self.vf_wom.copy(),
+    def copy(self) -> "FamilyPWLValueFunction":
+        """深拷贝。"""
+        return FamilyPWLValueFunction(
+            wom_bin_edges=list(self.wom_bin_edges),
+            fleet_vfs=[vf.copy() for vf in self.fleet_vfs],
         )
 
 
+# ======================== 断点创建工具函数 ========================
+
 def create_uniform_breakpoints(
     val_range: tuple, n_segments: int
-) -> List[float]:                                # HACK:待优化，看文献如何设置断点
-    """创建均匀分布的断点列表。
+) -> List[float]:
+    """创建均匀分布的整数断点列表（后备方法）。
 
     Args:
         val_range: (min_val, max_val) 范围
         n_segments: 分段数 K
     Returns:
-        K+1 个均匀断点
+        K+1 个均匀整数断点
     """
-    return list(np.linspace(val_range[0], val_range[1], n_segments + 1))
+    bps = np.linspace(val_range[0], val_range[1], n_segments + 1)
+    bps = sorted(set(int(round(b)) for b in bps))  # 取整 + 去重
+    return [float(b) for b in bps]
+
+
+def create_adaptive_breakpoints(
+    fleet_max: float,
+    target_seg_width: float = 10.0,
+    min_segments: int = 5,
+    fleet_min: float = 0.0,
+) -> List[float]:
+    """目标段宽驱动的自适应断点创建。
+
+    根据范围和目标段宽自动计算段数：
+        K = max(ceil((fleet_max - fleet_min) / target_seg_width), min_segments)
+
+    Args:
+        fleet_max:        车队断点上界
+        target_seg_width: 目标段宽度（辆）
+        min_segments:     最小分段数
+        fleet_min:        车队断点下界（默认 0）
+
+    Returns:
+        K+1 个均匀断点列表
+    """
+    fleet_range = fleet_max - fleet_min
+    n_seg = max(math.ceil(fleet_range / target_seg_width), min_segments)
+    bps = np.linspace(fleet_min, fleet_max, n_seg + 1)
+    bps = sorted(set(int(round(b)) for b in bps))  # 取整 + 去重
+    return [float(b) for b in bps]

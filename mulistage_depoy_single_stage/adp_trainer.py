@@ -8,6 +8,11 @@ ADP 训练引擎
   2. 分阶段训练 —— small → medium → final 三阶段递进
   3. 每次迭代：前向求解 4 阶段 → 反向更新价值函数斜率
   4. 最终策略评估 —— 用训练好的 VF 做一次完整前向求解
+
+价值函数架构（Family of PWL）：
+  - V̄_z(F, WOM) = V̄_z^{ω}(F)，其中 ω = bin(WOM)
+  - 每阶段维护 M 个 WOM 区间，每个区间一套车队 PWL
+  - WOM 作为 pre-decision 已知参数索引，不参与 MILP 优化
 """
 
 from __future__ import annotations
@@ -29,27 +34,36 @@ from config import (
     GAMMA,
     ALPHA_INIT,
     ALPHA_DECAY,
-    C_RESID,
     LAMBDA_1,
     LAMBDA_2,
     BETA_1,
     BETA_2,
     DELTA,
     P_MIN,
-    VF_FLEET_SEGMENTS,
-    VF_WOM_SEGMENTS,
-    VF_FLEET_RANGE,
-    VF_WOM_RANGE,
     TRAINING_PHASES,
     VF_INIT_CONSERVATIVE,
+    N_WOM_BINS,
+    WOM_BIN_EDGES_BY_STAGE,
+    # 自适应断点参数
+    TARGET_INIT_SEG_WIDTH,
+    MIN_INIT_SEGMENTS,
+    FLEET_RANGE_MULTIPLIER,
+    MIN_FLEET_RANGE,
+    HARD_MAX_FLEET,
+    RANGE_EXTEND_TRIGGER,
+    RANGE_EXTEND_SEGMENTS,
+    ADAPTIVE_BP_SLOPE_THRESHOLD,
+    ADAPTIVE_BP_MAX_SEGMENTS,
+    ADAPTIVE_BP_MIN_WIDTH,
 )
 from demand import DemandModel
 from model import StageOptimizer
 from network import TSEN
 from value_function import (
     PiecewiseLinearVF,
-    StageValueFunction,
+    FamilyPWLValueFunction,
     create_uniform_breakpoints,
+    create_adaptive_breakpoints,
 )
 
 
@@ -86,9 +100,10 @@ class IterationLog:
 
 
 class ADPTrainer:
-    """ADP 训练引擎
+    """ADP 训练引擎（Family of PWL 版本）
 
-    管理价值函数的初始化、训练迭代和最终评估。
+    管理 Family of PWL 价值函数的初始化、训练迭代和最终评估。
+    每阶段维护 M 个 WOM 区间，每个区间一套车队分段线性价值函数。
     """
 
     def __init__(self, tsen: TSEN, demand_model: DemandModel,
@@ -98,8 +113,8 @@ class ADPTrainer:
         self.n_stages = N_STAGES
         self.output_dir = output_dir
 
-        # 为阶段 0, 1, 2 创建价值函数（阶段 3 = 最后阶段用终端残值）
-        self.value_functions: List[Optional[StageValueFunction]] = [
+        # Family of PWL 价值函数（阶段 0 ~ N-2，最后阶段无 VF）
+        self.family_vfs: List[Optional[FamilyPWLValueFunction]] = [
             None for _ in range(self.n_stages)
         ]
 
@@ -114,16 +129,22 @@ class ADPTrainer:
         log_path = os.path.join(self.output_dir, "training_log.txt")
         with open(log_path, "w", encoding="utf-8") as f:
             f.write("迭代,阶段,总利润,"
-                    "阶段1利润,阶段2利润,阶段3利润,阶段4利润,"
-                    "阶段1均价,阶段2均价,阶段3均价,阶段4均价,"
-                    "阶段1需求,阶段2需求,阶段3需求,阶段4需求,"
-                    "阶段1服务,阶段2服务,阶段3服务,阶段4服务,"
-                    "阶段1未满足,阶段2未满足,阶段3未满足,阶段4未满足,"
+                    "阶段1利润,阶段2利润,阶段3利润,阶段4利润,阶段5利润,阶段6利润,"
+                    "阶段1均价,阶段2均价,阶段3均价,阶段4均价,阶段5均价,阶段6均价,"
+                    "阶段1需求,阶段2需求,阶段3需求,阶段4需求,阶段5需求,阶段6需求,"
+                    "阶段1服务,阶段2服务,阶段3服务,阶段4服务,阶段5服务,阶段6服务,"
+                    "阶段1未满足,阶段2未满足,阶段3未满足,阶段4未满足,阶段5未满足,阶段6未满足,"
                     "耗时(秒)\n")
         # 清空价值函数快照文件
         vf_path = os.path.join(self.output_dir, "value_functions.txt")
         with open(vf_path, "w", encoding="utf-8") as f:
             f.write("")
+
+    # ======================== 总利润计算 ========================
+
+    def _compute_total_profit(self, records: List[StageRecord]) -> float:
+        """计算总运营利润 Sum(E_Z)（租赁模式，无终端残值）。"""
+        return sum(r.objective for r in records)
 
     # ======================== 贪心初始化 ========================
 
@@ -146,7 +167,7 @@ class ADPTrainer:
             return
 
         # 打印贪心初始化结果（与 ADP 迭代格式一致）
-        total_profit = sum(r.objective for r in records)
+        total_profit = self._compute_total_profit(records)
         fleets = [r.fleet_size for r in records]
         woms = [r.wom_post for r in records]
         print(
@@ -177,38 +198,51 @@ class ADPTrainer:
         )
         self._append_iteration_log(greedy_log)
 
-        # 用 LP 松弛的有限差分法估计边际价值
-        self._init_slopes_from_lp_dual(records)
+        # 用 LP 松弛差分法对每个 WOM 区间估计车队边际价值
+        self._init_slopes_from_lp(records)
 
         # 打印初始化结果
         for z in range(self.n_stages - 1):
-            vf = self.value_functions[z]
-            if vf is not None:
-                print(f"  [VF-{z}] 车队斜率: {[f'{s:.2f}' for s in vf.vf_fleet.slopes]}")
-                print(f"  [VF-{z}] 口碑斜率: {[f'{s:.2f}' for s in vf.vf_wom.slopes]}")
+            fvf = self.family_vfs[z]
+            if fvf is not None:
+                print(f"  [FamilyVF-{z}] WOM 分割点: {fvf.wom_bin_edges}")
+                for omega in range(fvf.n_bins):
+                    vf = fvf.fleet_vfs[omega]
+                    print(f"    [ω={omega}] 车队斜率: {[f'{s:.2f}' for s in vf.slopes]}")
 
-    def _zero_init(self):
-        """零斜率初始化（后备方案）"""
-        for z in range(self.n_stages - 1):
-            fleet_bps = create_uniform_breakpoints(VF_FLEET_RANGE, VF_FLEET_SEGMENTS)
-            wom_bps = create_uniform_breakpoints(VF_WOM_RANGE, VF_WOM_SEGMENTS)
-            self.value_functions[z] = StageValueFunction(
-                vf_fleet=PiecewiseLinearVF(fleet_bps),
-                vf_wom=PiecewiseLinearVF(wom_bps),
-            )
+    def _init_slopes_from_lp(self, records: List[StageRecord]):
+        """基于 LP 有限差分对每个 WOM 区间估计车队初始斜率。
 
-    def _init_slopes_from_lp_dual(self, records: List[StageRecord]):
-        """基于 LP 有限差分 + MNL 解析梯度估计初始斜率。
+        逐阶段自适应断点范围：
+          - 根据贪心结果的车队规模计算各阶段的断点上限
+          - F_max_z = max(F_greedy[z+1] * FLEET_RANGE_MULTIPLIER, MIN_FLEET_RANGE)
+          - 段数由目标段宽 TARGET_INIT_SEG_WIDTH 自动计算
 
-        车队维度：LP 松弛有限差分（fleet 直接影响 LP 目标）
-        口碑维度：MNL 解析梯度（LP 差分对口碑无效，改用需求模型导数）
+        对每个阶段 z 的每个 WOM 区间 ω：
+          1. 取该区间的代表 WOM 值（区间中心）
+          2. 在该 WOM 下用 LP 差分计算车队各段斜率
+          3. 乘以折扣因子 γ 和保守因子
         """
-        fleet_bps = create_uniform_breakpoints(VF_FLEET_RANGE, VF_FLEET_SEGMENTS)
-        wom_bps = create_uniform_breakpoints(VF_WOM_RANGE, VF_WOM_SEGMENTS)
-
         for z in range(self.n_stages - 1):
             next_r = records[z + 1]
             stage_idx = z + 1  # 要求解的下一阶段
+
+            # ---- 逐阶段自适应断点范围 ----
+            greedy_fleet = float(next_r.fleet_size)
+            fleet_max_z = max(
+                greedy_fleet * FLEET_RANGE_MULTIPLIER,
+                MIN_FLEET_RANGE,
+            )
+            fleet_max_z = min(fleet_max_z, HARD_MAX_FLEET)  # 硬上限
+            fleet_bps = create_adaptive_breakpoints(
+                fleet_max=fleet_max_z,
+                target_seg_width=TARGET_INIT_SEG_WIDTH,
+                min_segments=MIN_INIT_SEGMENTS,
+            )
+            n_seg = len(fleet_bps) - 1
+            print(f"\n  [LP-Init] 阶段 {z}: 贪心车队={greedy_fleet:.0f}, "
+                  f"断点范围=[0, {fleet_max_z:.0f}], 段数={n_seg}, "
+                  f"段宽={fleet_max_z / n_seg:.1f}")
 
             # ---- 准备 LP 求解所需的需求模型状态 ----
             dm = DemandModel({"tau": self.dm_template.tau, "M": self.dm_template.M})
@@ -216,43 +250,70 @@ class ADPTrainer:
                 dm.compute_bass_diffusion(s)
             od_upper = dm.UN.copy()
 
-            # 贪心解的操作点
-            greedy_fleet = float(next_r.fleet_size)
-            greedy_wom = float(records[z].wom_post)  # 进入阶段 z+1 的 WOM
             greedy_budget = float(next_r.budget)
 
-            print(f"  [LP-Init] 阶段 {z}: 求解 LP 松弛估计边际价值 "
-                  f"(fleet={greedy_fleet}, wom={greedy_wom:.3f}, budget={greedy_budget:.0f})")
+            # ---- WOM 区间配置 ----
+            bin_edges = WOM_BIN_EDGES_BY_STAGE[z]
+            n_bins_z = len(bin_edges) + 1  # 从分割点推导 bin 数（VF[0] 为 1）
+            # 计算每个区间的代表 WOM 值
+            wom_centers = self._get_wom_centers(bin_edges)
 
-            # ---- 车队维度：在断点处逐段求 LP ----
-            fleet_slopes = self._compute_fleet_slopes_by_lp(
-                stage_idx, od_upper, greedy_wom, greedy_budget, fleet_bps
-            )
-            print(f"    车队原始斜率: {[f'{s:.2f}' for s in fleet_slopes]}")
+            print(f"  [LP-Init] 阶段 {z}: 对 {n_bins_z} 个 WOM 区间分别估计车队斜率")
 
-            # ---- 口碑维度：多阶段前向模拟差分 ----
-            wom_slopes = self._compute_wom_slopes_by_simulation(
-                stage_z=z,
-                records=records,
-                wom_bps=wom_bps,
-            )
-            print(f"    口碑模拟斜率: {[f'{s:.2f}' for s in wom_slopes]}")
+            fleet_vfs = []
+            for omega, wom_c in enumerate(wom_centers):
+                print(f"    [ω={omega}] WOM代表值={wom_c:.2f}, budget={greedy_budget:.0f}")
 
-            # 乘以折扣因子 γ（价值函数代表折扣后的未来价值）
-            fleet_slopes = [s * GAMMA for s in fleet_slopes]
-            wom_slopes = [s * GAMMA for s in wom_slopes]
+                # 在该 WOM 值下计算车队各段斜率
+                fleet_slopes = self._compute_fleet_slopes_by_lp(
+                    stage_idx, od_upper, wom_c, greedy_budget, fleet_bps
+                )
+                print(f"    [ω={omega}] 原始车队斜率: {[f'{s:.2f}' for s in fleet_slopes]}")
 
-            # 乘以保守因子（LP 松弛估计偏乐观，抑制前几轮过度扩张）
-            fleet_slopes = [s * VF_INIT_CONSERVATIVE for s in fleet_slopes]
-            wom_slopes = [s * VF_INIT_CONSERVATIVE for s in wom_slopes]
+                # 乘以折扣因子 γ 和保守因子
+                fleet_slopes = [
+                    s * GAMMA * VF_INIT_CONSERVATIVE for s in fleet_slopes
+                ]
 
-            self.value_functions[z] = StageValueFunction(
-                vf_fleet=PiecewiseLinearVF(fleet_bps, fleet_slopes),
-                vf_wom=PiecewiseLinearVF(wom_bps, wom_slopes),
-            )
-            # 凹性投影（确保斜率单调递减）
-            self.value_functions[z].vf_fleet._project_concave()
-            self.value_functions[z].vf_wom._project_concave()
+                vf = PiecewiseLinearVF(
+                    list(fleet_bps), fleet_slopes, alpha_init=ALPHA_INIT,
+                )
+                vf._project_concave()
+                fleet_vfs.append(vf)
+
+            self.family_vfs[z] = FamilyPWLValueFunction(bin_edges, fleet_vfs)
+
+    @staticmethod
+    def _get_wom_centers(bin_edges: List[float]) -> List[float]:
+        """计算每个 WOM 区间的代表值（用于 LP 差分初始化）。
+
+        对 M-1 个分割点 [w1, w2, ..., w_{M-1}]，区间定义为：
+            ω=0:     (-∞, w1)   → 代表值 = w1 - 0.5
+            ω=k:     [w_k, w_{k+1}) → 代表值 = (w_k + w_{k+1}) / 2
+            ω=M-1:   [w_{M-1}, +∞)  → 代表值 = w_{M-1} + 1.0
+
+        Args:
+            bin_edges: M-1 个内部分割点
+
+        Returns:
+            M 个代表值列表
+        """
+        if not bin_edges:
+            return [0.0]
+            
+        n_bins = len(bin_edges) + 1
+        centers = []
+        for omega in range(n_bins):
+            if omega == 0:
+                # 第一个区间：(-∞, w1)
+                centers.append(bin_edges[0] - 0.5)
+            elif omega == n_bins - 1:
+                # 最后一个区间：[w_{M-1}, +∞)
+                centers.append(bin_edges[-1] + 1.0)
+            else:
+                # 中间区间：[w_k, w_{k+1})
+                centers.append((bin_edges[omega - 1] + bin_edges[omega]) / 2.0)
+        return centers
 
     def _compute_fleet_slopes_by_lp(
         self,
@@ -310,7 +371,7 @@ class ADPTrainer:
         fleet_bps: List[float],
         operating_fleet: float,
         current_slopes: List[float],
-    ) -> List[float]:
+    ) -> tuple:
         """通过 MILP 有限差分计算操作点附近的车队各段斜率。
 
         只在操作点所在分段及相邻分段做真实 MILP 求解获取样本斜率，
@@ -328,7 +389,9 @@ class ADPTrainer:
             current_slopes:  当前 VF 各段斜率（已含 γ，未探测段直接返回）
 
         Returns:
-            各段目标斜率列表（已含 γ）
+            (target_slopes, updated_mask) 元组：
+              - target_slopes: 各段目标斜率列表（已含 γ）
+              - updated_mask:  各段是否有新 MILP 样本的布尔列表
         """
         n_seg = len(fleet_bps) - 1
 
@@ -362,7 +425,7 @@ class ADPTrainer:
                 stage=stage_idx,
                 initial_budget=budget,
                 prev_fleet=int(operating_fleet),
-                time_limit=180,            # 探测用 90s
+                time_limit=180,            # 探测用 180s
                 mip_gap_override=0.05,    # 精度放宽
             )
             result = opt.solve(
@@ -377,6 +440,7 @@ class ADPTrainer:
 
         # ---- 4. 计算有样本的分段斜率，无样本段保持当前值 ----
         target_slopes = list(current_slopes)  # 默认保持当前斜率（已含 γ）
+        updated_mask = [False] * n_seg  # 标识哪些段有新的 MILP 样本
         for k in range(n_seg):
             if k in bp_profits and (k + 1) in bp_profits:
                 obj_low = bp_profits[k]
@@ -385,121 +449,19 @@ class ADPTrainer:
                 if obj_low is not None and obj_high is not None and seg_width > 1e-6:
                     # 新样本斜率 × γ
                     target_slopes[k] = max((obj_high - obj_low) / seg_width, 0.0) * GAMMA
+                    updated_mask[k] = True
                 elif obj_low is not None and obj_high is None:
                     target_slopes[k] = 0.0  # 高端不可行
+                    updated_mask[k] = True
 
-        return target_slopes
-
-    # ======================== WOM 多阶段模拟差分 ========================
-
-    def _simulate_forward_lp(
-        self,
-        start_stage: int,
-        wom_init: float,
-        records: List[StageRecord],
-    ) -> float | None:
-        """从给定阶段和 WOM 状态开始，用 LP 松弛前向模拟到最后阶段。
-
-        固定各阶段的车队规模和预算（取自 records），仅让 WOM 自然传播。
-        返回累计折扣利润 Σ γ^t · profit_t。
-
-        Args:
-            start_stage: 模拟起始阶段索引
-            wom_init:    起始 WOM 值
-            records:     当前前向解的各阶段记录（提供 fleet/budget）
-
-        Returns:
-            累计折扣利润（float），任何阶段无解时返回 None
-        """
-        wom = wom_init
-        total_discounted_profit = 0.0
-
-        for s in range(start_stage, self.n_stages):
-            # 重建阶段 s 的需求模型
-            dm = DemandModel({"tau": self.dm_template.tau, "M": self.dm_template.M})
-            for ss in range(s + 1):
-                dm.compute_bass_diffusion(ss)
-            od_upper = dm.UN.copy()
-
-            fleet_s = float(records[s].fleet_size)
-            budget_s = float(records[s].budget)
-
-            # LP 松弛求解（固定车队，变化 WOM）
-            opt = StageOptimizer(
-                tsen=self.tsen, stage=s,
-                initial_budget=budget_s, prev_fleet=0,
-            )
-            result = opt.solve_lp_relaxation(
-                od_upper=od_upper, wom=wom, fixed_fleet=fleet_s,
-                return_details=True,
-            )
-            if result is None:
-                return None
-
-            # 累计折扣利润
-            gamma_power = GAMMA ** (s - start_stage)
-            total_discounted_profit += gamma_power * result['profit']
-
-            # WOM 状态转移
-            wom = result['wom_post']
-
-        return total_discounted_profit
-
-    def _compute_wom_slopes_by_simulation(
-        self,
-        stage_z: int,
-        records: List[StageRecord],
-        wom_bps: List[float],
-    ) -> List[float]:
-        """多阶段前向模拟法计算 WOM 各段斜率。
-
-        对每个 WOM 断点值，从阶段 z+1 前向模拟到阶段 N，
-        让 WOM 自然传播（WOM → 需求 → 服务/未满足 → 新 WOM），
-        累计折扣利润的差分即为各段斜率。
-
-        Args:
-            stage_z:  VF 所属阶段索引（VF[z] 指导阶段 z+1 的决策）
-            records:  当前前向解的各阶段记录
-            wom_bps:  WOM 价值函数断点列表
-
-        Returns:
-            各段斜率列表（未含 γ，调用方需自行乘以 GAMMA）
-        """
-        n_seg = len(wom_bps) - 1
-        start_stage = stage_z + 1
-
-        # 在每个 WOM 断点处模拟
-        bp_values = []
-        for wom_start in wom_bps:
-            val = self._simulate_forward_lp(
-                start_stage=start_stage,
-                wom_init=wom_start,
-                records=records,
-            )
-            bp_values.append(val)
-
-        # 计算各段斜率
-        slopes = []
-        for k in range(n_seg):
-            v_low = bp_values[k]
-            v_high = bp_values[k + 1]
-            seg_width = wom_bps[k + 1] - wom_bps[k]
-            if v_low is not None and v_high is not None and seg_width > 1e-6:
-                slope = (v_high - v_low) / seg_width
-            elif v_low is not None and v_high is None:
-                slope = 0.0
-            else:
-                slope = slopes[-1] if slopes else 0.0
-            slopes.append(max(slope, 0.0))  # 非负约束
-
-        return slopes
+        return target_slopes, updated_mask
 
     # ======================== 训练主循环 ========================
 
     def train(self):
-        """执行分阶段 ADP 训练。"""
+        """执行分阶段 ADP 训练（自适应断点 + 分段局部步长）。"""
         print("\n" + "=" * 60)
-        print("  [ADP] 开始分阶段训练")
+        print("  [ADP] 开始分阶段训练（Family of PWL，自适应断点 + 局部步长）")
         print("=" * 60)
 
         global_iter = 0
@@ -511,9 +473,10 @@ class ADPTrainer:
             print(f"  TimeLimit={phase['time_limit']}s, BPS={phase['bps']}, MIPGap={phase['mip_gap']}")
             print(f"{'─' * 50}")
 
+            last_records = None  # 记录本阶段最后一次成功的 records（用于断点细化）
+
             for it in range(n_iter):
                 global_iter += 1
-                alpha = self._get_alpha(global_iter)
 
                 t_start = time.time()
 
@@ -528,11 +491,16 @@ class ADPTrainer:
                     print(f"  [迭代 {global_iter}] 前向求解失败，跳过。")
                     continue
 
-                # 反向更新
-                self._backward_update(records, alpha)
+                last_records = records
+
+                # 反向更新（分段局部步长，无需全局 alpha）
+                self._backward_update(records)
+
+                # ---- 动态范围扩展：检查操作点是否接近上限 ----
+                self._maybe_extend_ranges(records)
 
                 wall_time = time.time() - t_start
-                total_profit = sum(r.objective for r in records)
+                total_profit = self._compute_total_profit(records)
 
                 # 记录日志
                 log = IterationLog(
@@ -548,7 +516,10 @@ class ADPTrainer:
                 self._append_iteration_log(log)
                 self._save_vf_snapshot(global_iter, label)
 
-                self._print_iteration_summary(global_iter, label, records, wall_time, alpha)
+                self._print_iteration_summary(global_iter, label, records, wall_time)
+
+            # ---- 训练阶段结束后：曲率自适应断点细化 ----
+            self._refine_all_breakpoints(label)
 
     # ======================== 前向求解 ========================
     def _forward_pass(
@@ -557,7 +528,7 @@ class ADPTrainer:
         use_vf: bool,
         label: str,
     ) -> Optional[List[StageRecord]]:
-        """前向顺序求解 4 个阶段。
+        """前向顺序求解各阶段。
 
         Args:
             phase_config: 训练阶段配置（覆盖 Gurobi 参数），None 则使用默认值
@@ -565,7 +536,7 @@ class ADPTrainer:
             label:        标签（用于日志）
 
         Returns:
-            4 个阶段的结果记录列表，若任何阶段无解则返回 None
+            各阶段的结果记录列表，若任何阶段无解则返回 None
         """
         # 重置 DemandModel 状态
         dm = DemandModel({"tau": self.dm_template.tau, "M": self.dm_template.M})
@@ -594,18 +565,16 @@ class ADPTrainer:
 
             optimizer = StageOptimizer(**opt_kwargs)
 
-            # 决定是否嵌入 VF / 终端残值
+            # 决定是否嵌入 VF
             solve_kwargs = {
                 "od_upper": od_upper,
                 "wom": dm.wom,
             }
             if use_vf:
                 solve_kwargs["gamma"] = GAMMA
-                if stage < self.n_stages - 1 and self.value_functions[stage] is not None:
-                    solve_kwargs["stage_vf"] = self.value_functions[stage]
-                elif stage == self.n_stages - 1:
-                    # 最后阶段使用终端残值
-                    solve_kwargs["terminal_resid"] = True
+                if stage < self.n_stages - 1 and self.family_vfs[stage] is not None:
+                    solve_kwargs["stage_vf"] = self.family_vfs[stage]
+                # 租赁模式：最后阶段无终端残值，不嵌入 terminal_resid
 
             result = optimizer.solve(**solve_kwargs)
             if result is None:
@@ -626,6 +595,12 @@ class ADPTrainer:
                 weighted_price_total += result["prices"][arc.origin, arc.dest, arc.time_start] * served
             avg_price = weighted_price_total / result["total_served"] if result["total_served"] > 1e-9 else 0.0
             total_demand = float(np.sum(result["od"]))
+
+            # 记录当前 WOM 区间信息
+            if use_vf and stage < self.n_stages - 1 and self.family_vfs[stage] is not None:
+                fvf = self.family_vfs[stage]
+                omega = fvf.get_wom_bin(dm.wom)
+                print(f"  [{label}] 阶段{stage+1}: WOM={dm.wom:.4f} → 区间ω={omega}")
 
             rec = StageRecord(
                 stage=stage,
@@ -666,26 +641,33 @@ class ADPTrainer:
 
     # ======================== 反向更新 ========================
 
-    def _backward_update(self, records: List[StageRecord], alpha: float):
-        """反向更新价值函数斜率（阶段 N-2 → 0）。
+    def _backward_update(self, records: List[StageRecord]):
+        """反向更新价值函数斜率（阶段 N-2 → 0），使用分段局部步长。
+
+        Family of PWL 更新逻辑：
+          1. 确定当前轨迹落入的 WOM 区间 ω
+          2. 只更新该区间 ω 对应的车队 PWL 斜率
+          3. 其余区间保持不变（lazy update）
+          4. 每段独立维护 visit_counts，步长 alpha_k = alpha0 / n_k
 
         车队维度：MILP 有限差分（操作点附近真实 MILP 求解）
-        口碑维度：MNL 解析梯度估计分段边际
-
-        具体流程：
-          1. 重建阶段 z+1 的需求模型，获取 OD 上界矩阵
-          2. 车队：在操作点附近用真实 MILP 差分计算边际价值
-          3. 口碑：利用前向解的价格和需求，解析计算梯度
-          4. 平滑更新 → PAVA 凹性投影
         """
         for z in range(self.n_stages - 2, -1, -1):
-            vf = self.value_functions[z]
-            if vf is None:
+            fvf = self.family_vfs[z]
+            if fvf is None:
                 continue
 
             rec_next = records[z + 1]
             rec_curr = records[z]
             stage_idx = z + 1
+
+            # ---- 确定当前 WOM 区间 ----
+            wom_pre = float(rec_curr.wom_post)  # 进入阶段 z+1 的 WOM
+            omega = fvf.get_wom_bin(wom_pre)
+            active_vf = fvf.fleet_vfs[omega]
+
+            print(f"  [反向更新] 阶段{z}: WOM={wom_pre:.4f} → 区间ω={omega}, "
+                  f"分段局部步长 (alpha0={active_vf.alpha_init:.4f})")
 
             # ---- 重建阶段 z+1 的需求模型 ----
             dm = DemandModel({"tau": self.dm_template.tau, "M": self.dm_template.M})
@@ -695,33 +677,77 @@ class ADPTrainer:
 
             budget = rec_next.budget
             greedy_fleet = float(rec_next.fleet_size)
-            greedy_wom = float(rec_curr.wom_post)  # 进入阶段 z+1 的 WOM
 
             # ---- 车队维度：MILP 有限差分估计分段边际 ----
-            fleet_marginals = self._compute_fleet_slopes_by_milp(
-                stage_idx, od_upper, greedy_wom, budget,
-                list(vf.vf_fleet.breakpoints),
+            fleet_marginals, updated_mask = self._compute_fleet_slopes_by_milp(
+                stage_idx, od_upper, wom_pre, budget,
+                list(active_vf.breakpoints),
                 operating_fleet=greedy_fleet,
-                current_slopes=list(vf.vf_fleet.slopes),
+                current_slopes=list(active_vf.slopes),
             )
-            # fleet_marginals 已含 γ 且未探测段为当前值（no-op）
-            vf.vf_fleet.update_slopes(fleet_marginals, alpha)
+            # fleet_marginals 已含 γ；updated_mask 标识哪些段有新样本
+            active_vf.update_slopes(fleet_marginals, updated_mask)
 
-            # ---- 口碑维度：多阶段前向模拟差分 ----
-            wom_marginals = self._compute_wom_slopes_by_simulation(
-                stage_z=z,
-                records=records,
-                wom_bps=list(vf.vf_wom.breakpoints),
-            )
-            wom_marginals = [m * GAMMA for m in wom_marginals]
-            vf.vf_wom.update_slopes(wom_marginals, alpha)
+    # ======================== 动态范围扩展 ========================
 
-    # ======================== 学习率 ========================
+    def _maybe_extend_ranges(self, records: List[StageRecord]):
+        """检查各阶段操作点是否接近断点上限，必要时自动扩展。"""
+        for z in range(self.n_stages - 1):
+            fvf = self.family_vfs[z]
+            if fvf is None:
+                continue
+
+            operating_fleet = float(records[z + 1].fleet_size)
+
+            for omega in range(fvf.n_bins):
+                vf = fvf.fleet_vfs[omega]
+                current_max = vf.breakpoints[-1]
+
+                if operating_fleet > current_max * RANGE_EXTEND_TRIGGER:
+                    # 操作点接近上限，扩展范围
+                    new_max = min(
+                        operating_fleet * FLEET_RANGE_MULTIPLIER,
+                        HARD_MAX_FLEET,
+                    )
+                    if new_max > current_max:
+                        vf.extend_range(new_max, RANGE_EXTEND_SEGMENTS)
+                        print(f"  [范围扩展] VF[{z}] ω={omega}: "
+                              f"操作点={operating_fleet:.0f}, "
+                              f"上限 {current_max:.0f} → {new_max:.0f}, "
+                              f"段数 → {vf.n_segments}")
+
+    # ======================== 曲率自适应断点细化 ========================
+
+    def _refine_all_breakpoints(self, phase_label: str):
+        """对所有价值函数执行曲率自适应断点细化（每个训练阶段结束后调用）。"""
+        total_inserted = 0
+        for z in range(self.n_stages - 1):
+            fvf = self.family_vfs[z]
+            if fvf is None:
+                continue
+            for omega in range(fvf.n_bins):
+                vf = fvf.fleet_vfs[omega]
+                n_inserted = vf.refine_breakpoints(
+                    slope_diff_threshold=ADAPTIVE_BP_SLOPE_THRESHOLD,
+                    max_segments=ADAPTIVE_BP_MAX_SEGMENTS,
+                    min_seg_width=ADAPTIVE_BP_MIN_WIDTH,
+                )
+                if n_inserted > 0:
+                    print(f"  [断点细化] VF[{z}] ω={omega}: "
+                          f"插入 {n_inserted} 个新断点, 总段数 → {vf.n_segments}")
+                    total_inserted += n_inserted
+
+        if total_inserted > 0:
+            print(f"  [断点细化] 阶段 {phase_label} 结束, 共插入 {total_inserted} 个新断点")
+        else:
+            print(f"  [断点细化] 阶段 {phase_label} 结束, 无需细化")
+
+    # ======================== 学习率（日志用） ========================
 
     def _get_alpha(self, n: int) -> float:
-        """计算第 n 次迭代的学习率。"""
+        """计算第 n 次迭代的全局参考学习率（仅用于日志显示，实际更新用分段局部步长）。"""
         if ALPHA_DECAY == "harmonic":
-            return ALPHA_INIT / n  #NOTE:调和级数衰减：初始值（0.5）除以迭代次数（n）
+            return ALPHA_INIT / n
         else:
             return ALPHA_INIT
 
@@ -782,14 +808,19 @@ class ADPTrainer:
         with open(vf_path, "a", encoding="utf-8") as f:
             f.write(f"--- 迭代 {iteration} ({phase_label}) ---\n")
             for z in range(self.n_stages - 1):
-                vf = self.value_functions[z]
-                if vf is None:
+                fvf = self.family_vfs[z]
+                if fvf is None:
                     continue
-                f.write(f"=== 阶段 {z} 价值函数 ===\n")
-                f.write(f"车队断点: {vf.vf_fleet.breakpoints}\n")
-                f.write(f"车队斜率: {[f'{s:.4f}' for s in vf.vf_fleet.slopes]}\n")
-                f.write(f"口碑断点: {vf.vf_wom.breakpoints}\n")
-                f.write(f"口碑斜率: {[f'{s:.4f}' for s in vf.vf_wom.slopes]}\n")
+                f.write(f"=== 阶段 {z} Family VFA ===\n")
+                f.write(f"WOM 分割点: {fvf.wom_bin_edges}\n")
+                for omega in range(fvf.n_bins):
+                    vf = fvf.fleet_vfs[omega]
+                    f.write(f"  [ω={omega}] 断点范围: [{vf.breakpoints[0]:.0f}, {vf.breakpoints[-1]:.0f}], "
+                            f"段数: {vf.n_segments}\n")
+                    f.write(f"  [ω={omega}] 车队斜率: "
+                            f"{[f'{s:.4f}' for s in vf.slopes]}\n")
+                    f.write(f"  [ω={omega}] 访问计数: "
+                            f"{vf.visit_counts}\n")
             f.write("\n")
 
     # ======================== 最终汇总保存 ========================
@@ -803,31 +834,39 @@ class ADPTrainer:
         final_vf_path = os.path.join(self.output_dir, "value_functions_final.txt")
         with open(final_vf_path, "w", encoding="utf-8") as f:
             for z in range(self.n_stages - 1):
-                vf = self.value_functions[z]
-                if vf is None:
+                fvf = self.family_vfs[z]
+                if fvf is None:
                     continue
-                f.write(f"=== 阶段 {z} 价值函数 ===\n")
-                f.write(f"车队断点: {vf.vf_fleet.breakpoints}\n")
-                f.write(f"车队斜率: {[f'{s:.4f}' for s in vf.vf_fleet.slopes]}\n")
-                f.write(f"口碑断点: {vf.vf_wom.breakpoints}\n")
-                f.write(f"口碑斜率: {[f'{s:.4f}' for s in vf.vf_wom.slopes]}\n\n")
+                f.write(f"=== 阶段 {z} Family VFA ===\n")
+                f.write(f"WOM 分割点: {fvf.wom_bin_edges}\n")
+                for omega in range(fvf.n_bins):
+                    vf = fvf.fleet_vfs[omega]
+                    f.write(f"  [ω={omega}] 断点范围: [{vf.breakpoints[0]:.0f}, {vf.breakpoints[-1]:.0f}], "
+                            f"段数: {vf.n_segments}\n")
+                    f.write(f"  [ω={omega}] 车队断点: "
+                            f"{[f'{b:.1f}' for b in vf.breakpoints]}\n")
+                    f.write(f"  [ω={omega}] 车队斜率: "
+                            f"{[f'{s:.4f}' for s in vf.slopes]}\n")
+                    f.write(f"  [ω={omega}] 访问计数: "
+                            f"{vf.visit_counts}\n")
+                f.write("\n")
 
         print(f"  [ADP] 结果已保存至 {self.output_dir}/")
 
     # ======================== 打印工具 ========================
 
     def _print_iteration_summary(
-        self, iteration, phase, records, wall_time, alpha
+        self, iteration, phase, records, wall_time
     ):
         """打印单次迭代摘要（含各阶段运营指标明细）。"""
-        total_profit = sum(r.objective for r in records)
+        total_profit = self._compute_total_profit(records)
         fleets = [r.fleet_size for r in records]
         woms = [r.wom_post for r in records]
         print(
             f"\n  [迭代 {iteration:3d} | {phase}] "
             f"总利润={total_profit:8.1f}  "
             f"车队={fleets}  WOM=[{', '.join(f'{w:.3f}' for w in woms)}]  "
-            f"alpha={alpha:.4f}  耗时={wall_time:.1f}s"
+            f"耗时={wall_time:.1f}s"
         )
         # 各阶段运营指标明细表
         header = f"  {'阶段':<6} | {'平均定价':>8} | {'总需求量':>8} | {'总服务量':>8} | {'未满足需求':>10} | {'运营利润':>10}"
@@ -864,12 +903,12 @@ class ADPTrainer:
         for label, vals in rows:
             print(f"{label:<14} | " + " | ".join(f"{v:>8}" for v in vals))
 
-        total_profit = sum(r.objective for r in records)
+        total_profit = self._compute_total_profit(records)
         print("─" * 60)
-        print(f"  总利润 (Sigma E_Z) = {total_profit:.2f}")
+        print(f"  总利润 (Sum E_Z) = {total_profit:.2f}")
 
         if self.greedy_records is not None:
-            greedy_total = sum(r.objective for r in self.greedy_records)
+            greedy_total = self._compute_total_profit(self.greedy_records)
             improvement = (total_profit - greedy_total) / abs(greedy_total) * 100
             print(f"  贪心基准总利润      = {greedy_total:.2f}")
             print(f"  ADP 提升            = {improvement:+.2f}%")

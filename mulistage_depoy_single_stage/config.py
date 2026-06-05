@@ -56,17 +56,40 @@ GAMMA = 0.9                  # 折扣因子 γ
 ALPHA_INIT = 0.5             # 初始学习率 α₀
 ALPHA_DECAY = "harmonic"     # 学习率衰减策略："harmonic" (α₀/n) 或 "fixed"
 N_ADP_ITER = 30              # ADP 外层训练总迭代次数（仅 TRAINING_PHASES 为空时使用）
-C_RESID = 60.0               # 终端车辆残值系数（元/辆），V̄_4 = c_resid · F_4
+C_RESID = 50.0               # 终端车辆残值系数（元/辆），V̄_4 = c_resid · F_4
 VF_INIT_CONSERVATIVE = 0.05   # 初始斜率保守因子：LP 估计偏乐观，乘以此系数抑制前几轮过度扩张
 
-# PWL 价值函数断点配置
-VF_FLEET_SEGMENTS = 20        # 车队维度分段数 K_F
-VF_WOM_SEGMENTS = 20          # 口碑维度分段数 K_W
-VF_FLEET_RANGE = (0, 400)    # 车队 PWL 断点范围 [F_min, F_max]
-VF_WOM_RANGE = (0, 20.0)  # 口碑 PWL 断点范围 [WOM_min, WOM_max]
+# ==================== 自适应断点参数 ====================
+# 逐阶段断点范围（贪心初始化后自动计算）
+TARGET_INIT_SEG_WIDTH = 10         # 目标初始段宽度（辆），由此自动算出段数
+MIN_INIT_SEGMENTS = 5              # 最小初始分段数
+FLEET_RANGE_MULTIPLIER = 2.5      # 贪心车队 × 此倍数 = 断点上限
+MIN_FLEET_RANGE = 50               # 最小断点范围（防止初始阶段范围过小）
+HARD_MAX_FLEET = 800               # 绝对最大车队（动态扩展硬上限）
+RANGE_EXTEND_TRIGGER = 0.9         # 操作点超过 F_max 的此比例时触发扩展
+RANGE_EXTEND_SEGMENTS = 5          # 每次扩展追加的分段数
+
+# 曲率自适应断点细化
+ADAPTIVE_BP_SLOPE_THRESHOLD = 10.0  # 相邻段斜率差阈值（绝对值）
+ADAPTIVE_BP_MAX_SEGMENTS = 50      # 断点数上限
+ADAPTIVE_BP_MIN_WIDTH = 3.0        # 最小段宽（防止过度细分）
+
+# ==================== Family PWL VFA 参数 ====================
+N_WOM_BINS = 5  # WOM 区间数 M（阶段 1~4 的默认值；阶段 0 因 WOM 恒为 0 只有 1 个 bin）
+
+# 逐阶段的 WOM 区间内部分割点
+# VF[z] 指导阶段 z→z+1 的决策，分割点基于贪心基准的 wom_post 历史范围设计
+# 空列表 [] → 1 个 bin（WOM 恒定时使用）
+# [w1, w2, w3, w4] → 5 个区间：(-∞,w1), [w1,w2), [w2,w3), [w3,w4), [w4,+∞)
+WOM_BIN_EDGES_BY_STAGE = {
+    0: [],                        # VF[0]: 阶段1→2, WOM 恒为 0 → 1 个 bin
+    1: [-0.5, 0.5, 2.0, 5.0],   # VF[1]: 阶段2→3, 观测范围 ~-0.1 到 ~6
+    2: [1.0, 3.0, 7.0, 12.0],   # VF[2]: 阶段3→4, 观测范围 ~0.8 到 ~13
+    3: [3.0, 6.0, 10.0, 18.0],  # VF[3]: 阶段4→5, 观测范围 ~2.7 到 ~20
+    4: [5.0, 10.0, 16.0, 22.0], # VF[4]: 阶段5→6, 观测范围 ~5.9 到 ~26
+}
 
 # 分阶段训练配置（按顺序执行，每阶段覆盖 Gurobi 参数以加速前期训练）
 TRAINING_PHASES = [
-    {"label": "medium", "n_iter": 2, "time_limit": 900, "bps": 5, "mip_gap": 0.01},
-    {"label": "final",  "n_iter": 5, "time_limit": 1200, "bps": 5, "mip_gap": 0.01},
+    {"label": "medium", "n_iter": 5, "time_limit": 600, "bps": 5, "mip_gap": 0.01},
 ]

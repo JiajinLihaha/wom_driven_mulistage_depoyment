@@ -38,7 +38,7 @@ from config import (
     C_RESID,
 )
 from network import TSEN
-from value_function import StageValueFunction
+from value_function import FamilyPWLValueFunction
 
 ODKey = Tuple[int, int, int]  # (origin, dest, time)
 
@@ -253,7 +253,7 @@ class StageOptimizer:
         self,
         od_upper: np.ndarray,
         wom: float = 0.0,
-        stage_vf: StageValueFunction | None = None,
+        stage_vf: FamilyPWLValueFunction | None = None,
         gamma: float = 0.9,
         terminal_resid: bool = False,
         fixed_fleet: float | None = None,
@@ -473,8 +473,9 @@ class StageOptimizer:
         # ---- ADP value function / terminal residual (optional) ----
         V_future = 0.0
         if stage_vf is not None:
+            # 使用 pre-decision WOM 值选择 Family PWL 中的对应区间
             V_future = stage_vf.add_to_model(
-                mdl, fleet_size, wom_post, gamma, f"vf_s{self.stage}"
+                mdl, fleet_size, wom, gamma, f"vf_s{self.stage}"
             )
         elif terminal_resid:
             V_future = C_RESID * fleet_size
