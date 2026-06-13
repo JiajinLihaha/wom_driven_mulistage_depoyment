@@ -15,7 +15,7 @@ $$
 此部分描述了底层自动驾驶车队的物理流向、收益计算及车队扩张限制：
 
 $$
-E_Z = \sum_{e \in \mathcal{E}_Z^M} (p_{i,j,t,Z} \cdot \tau_{i,j} \cdot x_e) - \sum_{e \in \mathcal{E}_Z^{R}} c_a \cdot x_e - c_v \cdot F_Z \quad \forall Z \tag{2}
+E_Z = \sum_{e \in \mathcal{E}_Z^M} (p_{i,j,t,Z} \cdot \tau_{i,j} \cdot x_e) - \sum_{e \in \mathcal{E}_Z^{R}} c_a \cdot x_e - c_{buy} \cdot F_Z +c_{sell} \cdot F_Z\quad \forall Z \tag{2}
 $$
 
 > **说明：** 计算阶段 $Z$ 的运营利润，由订单收入减去车辆移动成本（含调度）及车队固定持有成本组成。
@@ -27,7 +27,7 @@ $$
 > **说明：** 阶段起始约束，要求时空网络源点流出的总车辆数等于该阶段部署的车队总规模 $F_Z$。
 
 $$
-B_Z = (B_{Z-1} - c_v \Delta F_{Z-1}) + E_{Z-1}*30 + E_{give}^Z, \quad \forall Z \in \{2,3,4\}, \quad B_1 = E_{give}^1 \tag{4}
+B_Z = (B_{Z-1} - c_v \Delta F_{Z-1}) + E_{Z-1} + E_{give}^Z, \quad \forall Z \in \{2,3,4\}, \quad B_1 = E_{give}^1 \tag{4}
 $$
 
 > **说明：** ！！这里存在错误，车队成本重复减去了两次。
@@ -127,3 +127,101 @@ F_Z, x_e \in \mathbb{N}^+; \quad D_{i,j,t,Z} \ge 0; \quad p_{i,j,t,Z} \in \mathb
 $$
 
 > **说明：** 决策变量的取值范围约束，确保车辆数、流量为正整数，定价和需求为非负实数。
+
+这是个很好的问题。让我直接分析 $\Delta t = 1$ 的合理性问题。
+
+## $\Delta t = 1$ 的问题分析
+
+### 确定性Bass模型：问题不大
+
+你当前的确定性离散化：
+
+$$\Delta UN = \left(p + q\frac{UN}{M}\right)(M - UN) \cdot \underbrace{\Delta t}_{=1}$$
+
+$\Delta t = 1$ 本身不是错误——它只意味着 $p = 0.03, q = 0.20$ **被视为"每阶段"（每90天）的系数**。只要参数校准和时间单位一致，确定性模型的结果不受影响。而且由于 Bass 模型天然有界（$UN \leq M$），不会出现数值发散。
+
+### 随机Bass模型：**确实有问题**
+
+当加入噪声后，$\Delta t$ 的大小直接影响精度和稳定性：
+
+$$N_{t+1} = N_t + \text{drift} \cdot \Delta t + \sigma N_t \cdot \sqrt{\Delta t} \cdot \epsilon$$
+
+**$\Delta t = 1$ 时的问题：**
+
+| 问题                     | 说明                                                         |
+| :----------------------- | :----------------------------------------------------------- |
+| **Euler-Maruyama精度差** | 该格式的强收敛阶为 $O(\sqrt{\Delta t})$，$\Delta t = 1$ 时误差最大 |
+| **噪声过大**             | $\sqrt{\Delta t} = 1$，意味着噪声项为 $\sigma N \cdot \epsilon$。若 $\sigma = 0.05$，一次扰动可达 $\pm 5%N$（实际 $2\sigma$ 范围可达 $\pm 10%$） |
+| **频繁截断产生偏差**     | 大噪声使 $N$ 更容易越界到 $[0, M]$ 之外，`clip` 截断会系统性地偏移分布的均值 |
+| **单步无法捕捉路径依赖** | SDE的路径性质很重要——一大步和多小步的结果分布是不同的        |
+
+**直观理解**：把90天的随机波动浓缩成一次抽签，还是分成多次小波动逐步演化，在SDE中会得到不同的概率分布。
+
+### 推荐做法：阶段内引入子步细分
+
+每个阶段（90天）内部做 $K$ 个子步，令 $dt = 1/K$：
+
+```
+python
+
+
+
+
+
+def compute_bass_diffusion(self, stage: int, n_substeps: int = 10) -> None:
+
+    """带子步细分的随机Bass扩散"""
+
+    dt = 1.0 / n_substeps
+
+    sqrt_dt = np.sqrt(dt)
+
+    
+
+    UN_curr = self.UN.copy()
+
+    
+
+    for _ in range(n_substeps):
+
+        with np.errstate(divide="ignore", invalid="ignore"):
+
+            ratio = np.where(self.M > 0, UN_curr / self.M, 0.0)
+
+        
+
+        # 漂移项 × dt
+
+        drift = (BASS_P + BASS_Q * ratio) * (self.M - UN_curr) * dt
+
+        
+
+        # 扩散项 × √dt（仅 σ > 0 时）
+
+        if BASS_SIGMA > 0:
+
+            noise = BASS_SIGMA * UN_curr * sqrt_dt * self.rng.standard_normal(UN_curr.shape)
+
+        else:
+
+            noise = 0.0
+
+        
+
+        UN_curr = np.clip(UN_curr + drift + noise, 0.0, self.M)
+
+    
+
+    self.UN = UN_curr
+```
+
+**关键点**：
+
+- **漂移项**乘以 $dt = 1/K$（每子步只推进一小段）
+- **噪声项**乘以 $\sqrt{dt} = 1/\sqrt{K}$（布朗运动的标准缩放）
+- 总效果：$K$ 个子步的漂移加起来 = 原来的 $\Delta t = 1$ 漂移量；但噪声分布更精确
+- 当 $\sigma = 0$ 时，$K$ 个子步的确定性漂移总和与单步结果几乎相同（仅有小的非线性离散误差），不影响原模型
+
+> **$K$ 取多少？** 一般 $K = 10 \sim 20$ 就足够了。可以做收敛性验证：对比 $K = 10$ 和 $K = 50$ 的输出分布，若差异很小说明已收敛。计算开销可忽略（只是numpy数组运算，相比MILP求解几乎为零）。
+
+是否需要我直接把这个子步细分方案实现到代码里？

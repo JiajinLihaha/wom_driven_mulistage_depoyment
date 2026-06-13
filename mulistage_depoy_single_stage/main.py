@@ -12,11 +12,11 @@ import os
 import numpy as np
 
 from config import (
-    N_STAGES, C_V, E_GIVE,
+    N_STAGES, C_BUY, C_SELL, E_GIVE,
     LAMBDA_1, LAMBDA_2, BASS_P, BASS_Q,
     ADP_ENABLED,
 )
-from data_generator import generate_dummy_data, load_data, DATA_PATH
+from data_generator import generate_data, load_data, DATA_PATH
 from demand import DemandModel
 from model import StageOptimizer
 from network import TSEN
@@ -125,13 +125,12 @@ def run_greedy(tsen: TSEN, dm: DemandModel):
             budget_old = budget
             e_give_next = float(E_GIVE[stage + 1]) if (stage + 1) < len(E_GIVE) else 0.0
             current_profit = result["current_profit"]
-            # current_profit = revenue - move_cost - C_V*fleet_size，已包含全部车队持有成本
-            # 不需要再额外扣除 C_V * delta_F（否则新增车辆成本会被重复扣除）
+            # current_profit 已包含买车支出和卖车回收的净现金流
             budget = budget + current_profit + e_give_next
 
             print(f"\n[资金状态转移]")
             print(f"  上阶段资金 B    : {budget_old:.2f}")
-            print(f"  车辆购置支出    : {C_V * delta_F:.2f}")
+            print(f"  车队买卖净支出  : {C_BUY * max(0, delta_F) - C_SELL * max(0, -delta_F):.2f}")
             print(f"  运营利润 E      : {current_profit:.2f}")
             print(f"  下阶段新注入    : {e_give_next:.2f}")
             print(f"  下阶段资金 B    : {budget:.2f}")
@@ -171,7 +170,7 @@ def run_adp(tsen: TSEN, dm: DemandModel):
 def main():
     # ==================== 数据加载 ====================
     if not os.path.exists(DATA_PATH):
-        generate_dummy_data()
+        generate_data()
     data = load_data()
 
     tsen = TSEN(data["tau"])

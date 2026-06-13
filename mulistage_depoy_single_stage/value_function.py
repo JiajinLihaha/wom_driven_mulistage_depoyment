@@ -274,6 +274,12 @@ class PiecewiseLinearVF:
             n_new_segments: 追加的分段数
         """
         current_max = self.breakpoints[-1]
+        
+        # 优化扩展步长：进行温和扩展，避免一次性扩充太大导致维度爆炸
+        # 限制每次最大扩展量为 30 辆车 或 当前上限的 30%
+        gentle_max = max(current_max + 30.0, current_max * 1.3)
+        new_max = min(new_max, gentle_max)
+        
         if new_max <= current_max:
             return  # 无需扩展
 

@@ -28,8 +28,10 @@ import numpy as np
 
 from config import (
     N_STAGES,
-    C_V,
+    C_BUY,
+    C_SELL,
     C_A,
+    DAYS_PER_STAGE,
     E_GIVE,
     GAMMA,
     ALPHA_INIT,
@@ -331,16 +333,12 @@ class ADPTrainer:
         # 在每个断点处求解 LP（固定车队、固定 WOM）
         bp_objectives = []
         for bp_val in fleet_bps:
-            # 检查预算可行性
-            if bp_val * C_V > budget + 1e-3:
-                bp_objectives.append(None)  # 预算不足，不可行
-                continue
             opt = StageOptimizer(
                 tsen=self.tsen, stage=stage_idx,
-                initial_budget=budget, prev_fleet=0,
+                initial_budget=budget, prev_fleet=int(bp_val),  #NOTE:pre_fleet
             )
             obj = opt.solve_lp_relaxation(
-                od_upper=od_upper, wom=wom, fixed_fleet=bp_val
+                od_upper=od_upper, wom=wom, fixed_fleet=None   #NOTE:fixed_fleet
             )
             bp_objectives.append(obj)
 
@@ -371,6 +369,7 @@ class ADPTrainer:
         fleet_bps: List[float],
         operating_fleet: float,
         current_slopes: List[float],
+        stage_vf=None,
     ) -> tuple:
         """通过 MILP 有限差分计算操作点附近的车队各段斜率。
 
@@ -415,26 +414,24 @@ class ADPTrainer:
         bp_profits: dict = {}  # {断点索引: 利润 or None}
         for bp_idx in probe_bp_indices:
             bp_val = fleet_bps[bp_idx]
-            # 预算可行性检查
-            if bp_val * C_V > budget + 1e-3:
-                bp_profits[bp_idx] = None
-                continue
             # 构建优化器（探测专用参数：短时间、宽精度）
             opt = StageOptimizer(
                 tsen=self.tsen,
                 stage=stage_idx,
                 initial_budget=budget,
-                prev_fleet=int(operating_fleet),
+                prev_fleet=int(bp_val),       #NOTE:pre_fleet
                 time_limit=180,            # 探测用 180s
                 mip_gap_override=0.05,    # 精度放宽
             )
             result = opt.solve(
                 od_upper=od_upper,
                 wom=wom,
-                fixed_fleet=bp_val,       # 固定车队规模
+                fixed_fleet=None,       # 固定车队规模
+                stage_vf=stage_vf,
+                gamma=GAMMA
             )
             if result is not None:
-                bp_profits[bp_idx] = result["current_profit"]
+                bp_profits[bp_idx] = result["objective"]
             else:
                 bp_profits[bp_idx] = None
 
@@ -470,7 +467,7 @@ class ADPTrainer:
             n_iter = phase["n_iter"]
             print(f"\n{'─' * 50}")
             print(f"  训练阶段: {label} ({n_iter} 次迭代)")
-            print(f"  TimeLimit={phase['time_limit']}s, BPS={phase['bps']}, MIPGap={phase['mip_gap']}")
+            print(f"  TimeLimit={phase['time_limit']}s, MIPGap={phase['mip_gap']}")
             print(f"{'─' * 50}")
 
             last_records = None  # 记录本阶段最后一次成功的 records（用于断点细化）
@@ -560,7 +557,6 @@ class ADPTrainer:
             }
             if phase_config is not None:
                 opt_kwargs["time_limit"] = phase_config["time_limit"]
-                opt_kwargs["bps_override"] = phase_config["bps"]
                 opt_kwargs["mip_gap_override"] = phase_config["mip_gap"]
 
             optimizer = StageOptimizer(**opt_kwargs)
@@ -679,11 +675,13 @@ class ADPTrainer:
             greedy_fleet = float(rec_next.fleet_size)
 
             # ---- 车队维度：MILP 有限差分估计分段边际 ----
+            next_stage_vf = self.family_vfs[stage_idx] if stage_idx < self.n_stages - 1 else None
             fleet_marginals, updated_mask = self._compute_fleet_slopes_by_milp(
                 stage_idx, od_upper, wom_pre, budget,
                 list(active_vf.breakpoints),
                 operating_fleet=greedy_fleet,
                 current_slopes=list(active_vf.slopes),
+                stage_vf=next_stage_vf,
             )
             # fleet_marginals 已含 γ；updated_mask 标识哪些段有新样本
             active_vf.update_slopes(fleet_marginals, updated_mask)

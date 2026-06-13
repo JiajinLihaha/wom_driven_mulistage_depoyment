@@ -21,7 +21,9 @@ from gurobipy import GRB
 
 from config import (
     C_A,
-    C_V,
+    C_BUY,
+    C_SELL,
+    DAYS_PER_STAGE,
     P_MIN,
     P_MAX,
     K_PRICE_LEVELS,
@@ -30,7 +32,6 @@ from config import (
     BETA_2,
     BETA_3,
     DELTA,
-    BPS_POINTS,
     FLOOR_EPSILON,
     MIP_GAP,
     LAMBDA_1,
@@ -43,123 +44,6 @@ from value_function import FamilyPWLValueFunction
 ODKey = Tuple[int, int, int]  # (origin, dest, time)
 
 
-# ==================== 旧版 OIA 辅助函数（供 select_bps.py 使用） ====================
-
-#ANCHOR: 计算 ln(P) 的最佳分段点（固定在 log(0.01)~log(1.00) 区间内）
-def bps_points(num_points: int) -> tuple[list[float], list[float]]:
-    """
-    Dynamic-programming breakpoint selection on U={0.01,...,1.00}.
-    Returns points_x, points_y where points_y = ln(points_x).
-    """
-    if num_points < 2:
-        raise ValueError("BPS points must be >= 2.")
-
-    u_grid = np.linspace(0.01, 1.00, 100)  # [0.01, ..., 1.00]
-    n_grid = len(u_grid)
-
-    # Segment approximation error used in the reference implementation.
-    seg_error = np.full((n_grid, n_grid), np.inf)
-    for u in range(n_grid):
-        for v in range(u + 1, n_grid):
-            slope = (np.log(u_grid[v]) - np.log(u_grid[u])) / (u_grid[v] - u_grid[u])
-            seg_error[u, v] = (
-                slope * (u_grid[v] + u_grid[u])
-                - 1.0
-                - (slope**2) * u_grid[v] * u_grid[u]
-            )
-
-    # dp[m, v]: minimum cumulative error using m points and ending at v.
-    dp = np.full((num_points + 1, n_grid), np.inf)
-    pred = np.full((num_points + 1, n_grid), -1, dtype=int)
-
-    # Base: m=2, first point fixed at index 0.
-    for v in range(1, n_grid):
-        dp[2, v] = seg_error[0, v]
-        pred[2, v] = 0
-
-    # Transition.
-    for m in range(3, num_points + 1):
-        v_min = m - 1
-        v_max = n_grid - (num_points - m) - 1
-        for v in range(v_min, v_max + 1):
-            for u in range(m - 2, v):
-                cand = dp[m - 1, u] + seg_error[u, v]
-                if cand < dp[m, v]:
-                    dp[m, v] = cand
-                    pred[m, v] = u
-
-    # Backtrack ending at u=1.00.
-    v = n_grid - 1
-    m = num_points
-    selected = [v]
-    while m > 2:
-        v = pred[m, v]
-        selected.append(v)
-        m -= 1
-    selected.append(0)
-    selected = sorted(set(selected))
-
-    points_x = [float(u_grid[idx]) for idx in selected]
-    points_y = [float(np.log(x)) for x in points_x]
-    return points_x, points_y
-
-
-# ANCHOR: 为 ln(P) 添加外-内逼近（OIA）线性约束（旧版，供 select_bps.py 参考）
-def _add_ln_oia(
-    mdl: gp.Model,
-    ln_var,
-    input_expr,
-    th: dict,
-    la: dict,
-    px: list[float],
-    py: list[float],
-    M: int,
-    tag: str,      #约束前缀标签 a_ijt 或 h_ijt  即Pijt 或 1-Pijt
-) -> None:
-    """对 ln(input_expr) 添加外-内逼近（Outer-Inner Approx）线性约束。
-
-    外逼近（切线 → 上界）：ln_var ≤ arg/P_m + ln(P_m) - 1
-    内逼近（割线 + SOS2 → 下界）：通过断点凸组合插值逼近。
-    参考：Guo et al. (2022), 公式 (9c)-(9l)。
-
-    Args:
-        ln_var:   代表 ln(input_expr) 的 Gurobi 连续变量
-        input_expr: 对数参数表达式（P 或 1-P），是 Gurobi 线性表达式
-        th:       {m: θ_m} SOS2 插值权重变量（连续 ≥ 0）
-        la:       {m: λ_m} SOS2 段选择二元变量
-        px, py:   断点坐标，py[m] = ln(px[m])
-        M:        断点数量
-        tag:      约束命名前缀
-    """
-    # --- 外逼近：每个断点处的切线提供 ln 的上界 ---
-    for m in range(M):
-        mdl.addConstr(
-            ln_var <= input_expr / px[m] + py[m] - 1.0,
-            name=f"tan_{tag}_{m}",
-        )
-    # --- 内逼近：割线凸组合提供 ln 的下界 ---
-    mdl.addConstr(
-        ln_var >= gp.quicksum(th[m] * py[m] for m in range(M)),
-        name=f"sec_{tag}",
-    )
-    # SOS2 插值：arg = Σ(θ_m · P_m)，Σθ = 1
-    mdl.addConstr(
-        gp.quicksum(th[m] * px[m] for m in range(M)) == input_expr,
-        name=f"s2x_{tag}",
-    )
-    mdl.addConstr(
-        gp.quicksum(th[m] for m in range(M)) == 1.0,
-        name=f"s2s_{tag}",
-    )
-    # SOS2 邻接约束：保证同时最多只有两个相邻 θ 非零
-    mdl.addConstr(
-        gp.quicksum(la[m] for m in range(M - 1)) == 1,
-        name=f"lam_{tag}",
-    )
-    mdl.addConstr(th[0] <= la[0], name=f"adj0_{tag}")
-    for m in range(1, M - 1):
-        mdl.addConstr(th[m] <= la[m - 1] + la[m], name=f"adj_{tag}_{m}")
-    mdl.addConstr(th[M - 1] <= la[M - 2], name=f"adjM_{tag}")
 
 
 # ==================== 价格离散化优化器 ====================
@@ -184,7 +68,6 @@ class StageOptimizer:
         initial_budget: float,
         prev_fleet: int = 0,
         time_limit: float | None = None,
-        bps_override: int | None = None,
         mip_gap_override: float | None = None,
     ):
         self.tsen = tsen
@@ -193,18 +76,13 @@ class StageOptimizer:
         self.prev_fleet = prev_fleet
         # ADP 训练阶段可覆盖的 Gurobi 参数
         self._time_limit = time_limit if time_limit is not None else GUROBI_TIME_LIMIT
-        self._bps = bps_override if bps_override is not None else BPS_POINTS  # 保留接口兼容性
         self._mip_gap = mip_gap_override if mip_gap_override is not None else MIP_GAP
         if self.initial_budget < 0:
             raise ValueError("Initial budget must be non-negative.")
-        if C_V <= 0:
-            raise ValueError("C_V must be positive to bound fleet size by budget.")
-
-        # TODO: 收紧 fleet_upper_bound：取「预算能买的」和「合理增长上限」的较小值
-        budget_ub = int(math.floor(self.initial_budget / C_V))
+            
+        budget_ub = int(math.floor(self.initial_budget / C_BUY)) + self.prev_fleet  # 可以拿现金全买新车
         growth_ub = self.prev_fleet + self.MAX_DELTA_FLEET
         self.fleet_upper_bound = min(budget_ub, growth_ub)
-
     # ======================== 价格离散化预计算 ========================
 
     @staticmethod
@@ -323,6 +201,10 @@ class StageOptimizer:
             ub=fleet_ub_local,
             name=f"fleet_size_{self.stage}",
         )
+        delta_fleet_plus = mdl.addVar(vtype=GRB.CONTINUOUS, lb=0, name="delta_fleet_plus")
+        delta_fleet_minus = mdl.addVar(vtype=GRB.CONTINUOUS, lb=0, name="delta_fleet_minus")
+
+        mdl.addConstr(fleet_size - self.prev_fleet == delta_fleet_plus - delta_fleet_minus, name="fleet_balance")
         # 固定车队规模（MILP 差分探测模式）
         if fixed_fleet is not None:
             mdl.addConstr(fleet_size == fixed_fleet, name="fleet_fix")
@@ -356,7 +238,7 @@ class StageOptimizer:
 
         # -------------------- Constraints --------------------
         mdl.addConstr(
-            C_V * fleet_size <= self.initial_budget,
+            C_BUY * delta_fleet_plus <= self.initial_budget + C_SELL * delta_fleet_minus,
             name="stage_budget_cap",
         )
 
@@ -462,11 +344,14 @@ class StageOptimizer:
             C_A * (self.tsen.arcs[aid].time_end - self.tsen.arcs[aid].time_start) * x[aid]
             for aid in self.tsen.rebalance_arcs
         )
-        fleet_cost = C_V * fleet_size
+        fleet_cost = C_BUY * delta_fleet_plus - C_SELL * delta_fleet_minus
+
+        # 90天缩放：运营收入和调度的成本乘以 90
+        current_operating_profit = DAYS_PER_STAGE * (revenue - move_cost)
 
         # ---- 阶段结束后资金非负约束 ----
         mdl.addConstr(
-            self.initial_budget + revenue - move_cost - fleet_cost >= 0,
+            self.initial_budget + current_operating_profit - fleet_cost >= 0,
             name="end_budget_non_negative",
         )
 
@@ -480,7 +365,7 @@ class StageOptimizer:
         elif terminal_resid:
             V_future = C_RESID * fleet_size
 
-        mdl.setObjective(revenue - move_cost - fleet_cost + V_future, GRB.MAXIMIZE)
+        mdl.setObjective(current_operating_profit - fleet_cost + V_future, GRB.MAXIMIZE)
 
         # -------------------- Solve --------------------
         mdl.update()
@@ -535,11 +420,7 @@ class StageOptimizer:
         total_unmet_val = max(0.0, float(unmet_expr.getValue()))
 
         # 纯当期运营利润（不含 V_future），用于预算状态转移
-        current_profit = (
-            float(revenue.getValue())
-            - float(move_cost.getValue())
-            - C_V * float(fleet_size.X)
-        )
+        current_profit = float(current_operating_profit.getValue()) - float(fleet_cost.getValue())
 
         return {
             "flows": flows,
@@ -601,6 +482,11 @@ class StageOptimizer:
             vtype=GRB.CONTINUOUS, lb=0, ub=max(fleet_ub, 1),
             name="fleet_size",
         )
+        
+        delta_fleet_plus = mdl.addVar(vtype=GRB.CONTINUOUS, lb=0, name="delta_fleet_plus")
+        delta_fleet_minus = mdl.addVar(vtype=GRB.CONTINUOUS, lb=0, name="delta_fleet_minus")
+        mdl.addConstr(fleet_size - self.prev_fleet == delta_fleet_plus - delta_fleet_minus, name="fleet_balance")
+
         if fixed_fleet is not None:
             mdl.addConstr(fleet_size == fixed_fleet, name="fleet_fix")
 
@@ -656,7 +542,7 @@ class StageOptimizer:
 
         # -------------------- 约束 --------------------
         mdl.addConstr(
-            C_V * fleet_size <= self.initial_budget,
+            C_BUY * delta_fleet_plus <= self.initial_budget + C_SELL * delta_fleet_minus,
             name="stage_budget_cap",
         )
         mdl.addConstr(
@@ -724,14 +610,16 @@ class StageOptimizer:
             * x[aid]
             for aid in self.tsen.rebalance_arcs
         )
-        fleet_cost = C_V * fleet_size
+        fleet_cost = C_BUY * delta_fleet_plus - C_SELL * delta_fleet_minus
+
+        current_operating_profit = DAYS_PER_STAGE * (revenue - move_cost)
 
         mdl.addConstr(
-            self.initial_budget + revenue - move_cost - fleet_cost >= 0,
+            self.initial_budget + current_operating_profit - fleet_cost >= 0,
             name="end_budget_non_negative",
         )
 
-        mdl.setObjective(revenue - move_cost - fleet_cost, GRB.MAXIMIZE)
+        mdl.setObjective(current_operating_profit - fleet_cost, GRB.MAXIMIZE)
 
         # -------------------- 求解 --------------------
         mdl.optimize()
@@ -755,7 +643,7 @@ class StageOptimizer:
                 for key in active_keys
             )
             unmet_val = max(0.0, od_selected - served_val)
-            wom_post_val = wom + LAMBDA_1 * served_val - LAMBDA_2 * unmet_val
+            wom_post_val = wom + DAYS_PER_STAGE * (LAMBDA_1 * served_val - LAMBDA_2 * unmet_val)
             return {
                 'profit': float(mdl.ObjVal),
                 'served': served_val,
