@@ -12,7 +12,7 @@ import os
 import numpy as np
 
 from config import (
-    N_STAGES, C_BUY, C_SELL, E_GIVE,
+    N_STAGES, C_LEASE_BASE, LEASE_RENEWAL_RATE, E_GIVE,
     LAMBDA_1, LAMBDA_2, BASS_P, BASS_Q,
     ADP_ENABLED,
 )
@@ -72,8 +72,8 @@ def run_greedy(tsen: TSEN, dm: DemandModel):
         prices = result["prices"]
         od = result["od"]
         obj = result["objective"]
-        optimal_fleet = result["fleet_size"]   # F_Z（本阶段最优累计车队）
-        delta_F = optimal_fleet - F_prev       # ΔF_Z（本阶段新增车辆）
+        optimal_fleet = result["fleet_size"]   # F_Z（本阶段车队总量）
+        delta_F = optimal_fleet - F_prev       # ΔF_Z（净变化 = 新租 - 退还）
 
         total_served = result["total_served"]
         total_demand = float(np.sum(od))
@@ -98,8 +98,11 @@ def run_greedy(tsen: TSEN, dm: DemandModel):
         print(f"  求解时间(秒)  : {result['solve_time_sec']:.2f}")
         print(f"  目标值(利润)  : {obj:.2f}")
         print(f"  可用资金 B    : {budget:.2f}")
-        print(f"  新增车辆 ΔF   : {delta_F}")
+        print(f"  新租车辆      : {result['r_new']}")
+        print(f"  续租车辆      : {result['r_cont']}")
+        print(f"  退还车辆      : {F_prev - result['r_cont']}")
         print(f"  累计车队 F    : {optimal_fleet}")
+        print(f"  总租金        : {result['total_lease_cost']:.2f}")
         print(f"  总服务量      : {total_served:.0f}")
         print(f"  总需求量(od)  : {total_demand:.2f}")
         print(f"  未满足需求    : {total_unmet:.2f}")
@@ -119,19 +122,19 @@ def run_greedy(tsen: TSEN, dm: DemandModel):
         print(f"  WOM 增量         : {dm.wom - wom_before:.4f}")
         print(f"  WOM 累计值       : {dm.wom:.4f}")
 
-        # ---------- 7. 资金状态转移（公式4）----------
-        # B_{Z+1} = (B_Z - c_v · ΔF_Z) + E_Z + E_give^{Z+1}
+        # ---------- 7. 资金状态转移 ----------
+        # B_{Z+1} = B_Z + E_profit - C_lease + E_give^{Z+1}
         if stage < N_STAGES - 1:
             budget_old = budget
             e_give_next = float(E_GIVE[stage + 1]) if (stage + 1) < len(E_GIVE) else 0.0
             current_profit = result["current_profit"]
-            # current_profit 已包含买车支出和卖车回收的净现金流
+            # current_profit = 运营利润 - 总租金（已包含租金扣除）
             budget = budget + current_profit + e_give_next
 
             print(f"\n[资金状态转移]")
             print(f"  上阶段资金 B    : {budget_old:.2f}")
-            print(f"  车队买卖净支出  : {C_BUY * max(0, delta_F) - C_SELL * max(0, -delta_F):.2f}")
-            print(f"  运营利润 E      : {current_profit:.2f}")
+            print(f"  总租金          : {result['total_lease_cost']:.2f}")
+            print(f"  净利润 E        : {current_profit:.2f}")
             print(f"  下阶段新注入    : {e_give_next:.2f}")
             print(f"  下阶段资金 B    : {budget:.2f}")
 

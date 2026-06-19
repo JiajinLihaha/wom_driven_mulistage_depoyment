@@ -21,8 +21,8 @@ from gurobipy import GRB
 
 from config import (
     C_A,
-    C_BUY,
-    C_SELL,
+    C_LEASE_BASE,
+    LEASE_RENEWAL_RATE,
     DAYS_PER_STAGE,
     P_MIN,
     P_MAX,
@@ -36,7 +36,6 @@ from config import (
     MIP_GAP,
     LAMBDA_1,
     LAMBDA_2,
-    C_RESID,
 )
 from network import TSEN
 from value_function import FamilyPWLValueFunction
@@ -80,7 +79,7 @@ class StageOptimizer:
         if self.initial_budget < 0:
             raise ValueError("Initial budget must be non-negative.")
             
-        budget_ub = int(math.floor(self.initial_budget / C_BUY)) + self.prev_fleet  # 可以拿现金全买新车
+        budget_ub = int(math.floor(self.initial_budget / (C_LEASE_BASE * LEASE_RENEWAL_RATE)))  # 预算最多能租多少辆（按最低续租价估算上界）
         growth_ub = self.prev_fleet + self.MAX_DELTA_FLEET
         self.fleet_upper_bound = min(budget_ub, growth_ub)
     # ======================== 价格离散化预计算 ========================
@@ -133,7 +132,6 @@ class StageOptimizer:
         wom: float = 0.0,
         stage_vf: FamilyPWLValueFunction | None = None,
         gamma: float = 0.9,
-        terminal_resid: bool = False,
         fixed_fleet: float | None = None,
     ) -> dict | None:
         """求解单阶段运营利润最大化（价格离散化版本）。
@@ -201,10 +199,13 @@ class StageOptimizer:
             ub=fleet_ub_local,
             name=f"fleet_size_{self.stage}",
         )
-        delta_fleet_plus = mdl.addVar(vtype=GRB.CONTINUOUS, lb=0, name="delta_fleet_plus")
-        delta_fleet_minus = mdl.addVar(vtype=GRB.CONTINUOUS, lb=0, name="delta_fleet_minus")
+        # 续租数量（从上阶段 prev_fleet 中保留多少辆）
+        r_cont = mdl.addVar(vtype=GRB.INTEGER, lb=0, ub=self.prev_fleet, name="r_cont")
+        # 新租数量
+        r_new = mdl.addVar(vtype=GRB.INTEGER, lb=0, ub=fleet_ub_local, name="r_new")
 
-        mdl.addConstr(fleet_size - self.prev_fleet == delta_fleet_plus - delta_fleet_minus, name="fleet_balance")
+        # 车队组成约束：总车队 = 续租 + 新租
+        mdl.addConstr(fleet_size == r_cont + r_new, name="fleet_composition")
         # 固定车队规模（MILP 差分探测模式）
         if fixed_fleet is not None:
             mdl.addConstr(fleet_size == fixed_fleet, name="fleet_fix")
@@ -237,9 +238,11 @@ class StageOptimizer:
                 )
 
         # -------------------- Constraints --------------------
+        # 租金表达式：新租全价 + 续租 85 折
+        total_lease_cost = C_LEASE_BASE * r_new + C_LEASE_BASE * LEASE_RENEWAL_RATE * r_cont
         mdl.addConstr(
-            C_BUY * delta_fleet_plus <= self.initial_budget + C_SELL * delta_fleet_minus,
-            name="stage_budget_cap",
+            total_lease_cost <= self.initial_budget,
+            name="lease_budget_cap",
         )
 
         # Source and sink flow totals.
@@ -344,28 +347,24 @@ class StageOptimizer:
             C_A * (self.tsen.arcs[aid].time_end - self.tsen.arcs[aid].time_start) * x[aid]
             for aid in self.tsen.rebalance_arcs
         )
-        fleet_cost = C_BUY * delta_fleet_plus - C_SELL * delta_fleet_minus
-
         # 90天缩放：运营收入和调度的成本乘以 90
         current_operating_profit = DAYS_PER_STAGE * (revenue - move_cost)
 
         # ---- 阶段结束后资金非负约束 ----
         mdl.addConstr(
-            self.initial_budget + current_operating_profit - fleet_cost >= 0,
+            self.initial_budget + current_operating_profit - total_lease_cost >= 0,
             name="end_budget_non_negative",
         )
 
-        # ---- ADP value function / terminal residual (optional) ----
+        # ---- ADP value function (optional) ----
         V_future = 0.0
         if stage_vf is not None:
             # 使用 pre-decision WOM 值选择 Family PWL 中的对应区间
             V_future = stage_vf.add_to_model(
                 mdl, fleet_size, wom, gamma, f"vf_s{self.stage}"
             )
-        elif terminal_resid:
-            V_future = C_RESID * fleet_size
 
-        mdl.setObjective(current_operating_profit - fleet_cost + V_future, GRB.MAXIMIZE)
+        mdl.setObjective(current_operating_profit - total_lease_cost + V_future, GRB.MAXIMIZE)
 
         # -------------------- Solve --------------------
         mdl.update()
@@ -419,8 +418,8 @@ class StageOptimizer:
         total_served_val = float(served_expr.getValue())
         total_unmet_val = max(0.0, float(unmet_expr.getValue()))
 
-        # 纯当期运营利润（不含 V_future），用于预算状态转移
-        current_profit = float(current_operating_profit.getValue()) - float(fleet_cost.getValue())
+        # 纯当期净利润（运营利润 - 租金），用于预算状态转移
+        current_profit = float(current_operating_profit.getValue()) - float(total_lease_cost.getValue())
 
         return {
             "flows": flows,
@@ -440,6 +439,10 @@ class StageOptimizer:
             "wom_post": wom_post_val,
             "total_served": total_served_val,
             "total_unmet": total_unmet_val,
+            # 租赁决策
+            "r_new": int(round(r_new.X)),
+            "r_cont": int(round(r_cont.X)),
+            "total_lease_cost": float(total_lease_cost.getValue()),
         }
 
     # ==================== LP 松弛求解（用于 VF 初始化） ====================
@@ -483,9 +486,10 @@ class StageOptimizer:
             name="fleet_size",
         )
         
-        delta_fleet_plus = mdl.addVar(vtype=GRB.CONTINUOUS, lb=0, name="delta_fleet_plus")
-        delta_fleet_minus = mdl.addVar(vtype=GRB.CONTINUOUS, lb=0, name="delta_fleet_minus")
-        mdl.addConstr(fleet_size - self.prev_fleet == delta_fleet_plus - delta_fleet_minus, name="fleet_balance")
+        # 续租与新租（LP 松弛：连续型）
+        r_cont = mdl.addVar(vtype=GRB.CONTINUOUS, lb=0, ub=self.prev_fleet, name="r_cont")
+        r_new = mdl.addVar(vtype=GRB.CONTINUOUS, lb=0, ub=max(fleet_ub, 1), name="r_new")
+        mdl.addConstr(fleet_size == r_cont + r_new, name="fleet_composition")
 
         if fixed_fleet is not None:
             mdl.addConstr(fleet_size == fixed_fleet, name="fleet_fix")
@@ -541,9 +545,11 @@ class StageOptimizer:
                 )
 
         # -------------------- 约束 --------------------
+        # 租金表达式与预算约束
+        total_lease_cost = C_LEASE_BASE * r_new + C_LEASE_BASE * LEASE_RENEWAL_RATE * r_cont
         mdl.addConstr(
-            C_BUY * delta_fleet_plus <= self.initial_budget + C_SELL * delta_fleet_minus,
-            name="stage_budget_cap",
+            total_lease_cost <= self.initial_budget,
+            name="lease_budget_cap",
         )
         mdl.addConstr(
             gp.quicksum(x[aid] for aid in self.tsen.source_arcs) == fleet_size,
@@ -610,16 +616,14 @@ class StageOptimizer:
             * x[aid]
             for aid in self.tsen.rebalance_arcs
         )
-        fleet_cost = C_BUY * delta_fleet_plus - C_SELL * delta_fleet_minus
-
         current_operating_profit = DAYS_PER_STAGE * (revenue - move_cost)
 
         mdl.addConstr(
-            self.initial_budget + current_operating_profit - fleet_cost >= 0,
+            self.initial_budget + current_operating_profit - total_lease_cost >= 0,
             name="end_budget_non_negative",
         )
 
-        mdl.setObjective(current_operating_profit - fleet_cost, GRB.MAXIMIZE)
+        mdl.setObjective(current_operating_profit - total_lease_cost, GRB.MAXIMIZE)
 
         # -------------------- 求解 --------------------
         mdl.optimize()

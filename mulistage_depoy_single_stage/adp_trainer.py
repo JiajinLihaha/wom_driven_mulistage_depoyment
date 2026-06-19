@@ -28,8 +28,6 @@ import numpy as np
 
 from config import (
     N_STAGES,
-    C_BUY,
-    C_SELL,
     C_A,
     DAYS_PER_STAGE,
     E_GIVE,
@@ -44,6 +42,7 @@ from config import (
     P_MIN,
     TRAINING_PHASES,
     VF_INIT_CONSERVATIVE,
+    VF_WARMUP_ITERS,
     N_WOM_BINS,
     WOM_BIN_EDGES_BY_STAGE,
     # 自适应断点参数
@@ -86,6 +85,9 @@ class StageRecord:
     status: str = ""
     mip_gap: float = 0.0
     solve_time: float = 0.0
+    r_new: int = 0                   # 新租车辆数
+    r_cont: int = 0                  # 续租车辆数
+    total_lease_cost: float = 0.0    # 总租金
     # 用于解析梯度计算口碑边际价值
     prices: np.ndarray = field(default=None, repr=False)   # 定价矩阵 p[i,j,t]
     od: np.ndarray = field(default=None, repr=False)       # 需求矩阵 od[i,j,t]
@@ -338,7 +340,7 @@ class ADPTrainer:
                 initial_budget=budget, prev_fleet=int(bp_val),  #NOTE:pre_fleet
             )
             obj = opt.solve_lp_relaxation(
-                od_upper=od_upper, wom=wom, fixed_fleet=None   #NOTE:fixed_fleet
+                od_upper=od_upper, wom=wom, fixed_fleet=bp_val
             )
             bp_objectives.append(obj)
 
@@ -426,7 +428,7 @@ class ADPTrainer:
             result = opt.solve(
                 od_upper=od_upper,
                 wom=wom,
-                fixed_fleet=None,       # 固定车队规模
+                fixed_fleet=bp_val,       # 固定车队规模
                 stage_vf=stage_vf,
                 gamma=GAMMA
             )
@@ -491,7 +493,9 @@ class ADPTrainer:
                 last_records = records
 
                 # 反向更新（分段局部步长，无需全局 alpha）
-                self._backward_update(records)
+                # 预热阶段不嵌入下游 VF，待收敛后再嵌入
+                use_downstream = global_iter > VF_WARMUP_ITERS
+                self._backward_update(records, use_downstream_vf=use_downstream)
 
                 # ---- 动态范围扩展：检查操作点是否接近上限 ----
                 self._maybe_extend_ranges(records)
@@ -615,6 +619,9 @@ class ADPTrainer:
                 solve_time=result["solve_time_sec"],
                 prices=result["prices"],              # 定价矩阵
                 od=result["od"],                       # 需求矩阵
+                r_new=result.get("r_new", 0),
+                r_cont=result.get("r_cont", 0),
+                total_lease_cost=result.get("total_lease_cost", 0.0),
             )
             records.append(rec)
 
@@ -637,7 +644,7 @@ class ADPTrainer:
 
     # ======================== 反向更新 ========================
 
-    def _backward_update(self, records: List[StageRecord]):
+    def _backward_update(self, records: List[StageRecord], use_downstream_vf: bool = True):
         """反向更新价值函数斜率（阶段 N-2 → 0），使用分段局部步长。
 
         Family of PWL 更新逻辑：
@@ -658,7 +665,8 @@ class ADPTrainer:
             stage_idx = z + 1
 
             # ---- 确定当前 WOM 区间 ----
-            wom_pre = float(rec_curr.wom_post)  # 进入阶段 z+1 的 WOM
+            # 使用进入阶段 z 时的 pre-decision WOM（与前向求解嵌入 VF 时一致）
+            wom_pre = float(rec_curr.wom_pre)  # 进入阶段 z 时的 WOM
             omega = fvf.get_wom_bin(wom_pre)
             active_vf = fvf.fleet_vfs[omega]
 
@@ -675,7 +683,10 @@ class ADPTrainer:
             greedy_fleet = float(rec_next.fleet_size)
 
             # ---- 车队维度：MILP 有限差分估计分段边际 ----
-            next_stage_vf = self.family_vfs[stage_idx] if stage_idx < self.n_stages - 1 else None
+            if use_downstream_vf:
+                next_stage_vf = self.family_vfs[stage_idx] if stage_idx < self.n_stages - 1 else None
+            else:
+                next_stage_vf = None
             fleet_marginals, updated_mask = self._compute_fleet_slopes_by_milp(
                 stage_idx, od_upper, wom_pre, budget,
                 list(active_vf.breakpoints),
