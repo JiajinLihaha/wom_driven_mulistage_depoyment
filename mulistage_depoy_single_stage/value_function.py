@@ -87,6 +87,17 @@ class PiecewiseLinearVF:
             for k in range(self.n_segments)
         ]
 
+    # ======================== 状态评估 ========================
+
+    def evaluate(self, state: float) -> float:
+        """评估给定状态下的价值"""
+        val = self.intercept
+        for k in range(self.n_segments):
+            width = self.breakpoints[k+1] - self.breakpoints[k]
+            delta = min(max(state - self.breakpoints[k], 0.0), width)
+            val += self.slopes[k] * delta
+        return val
+
     # ======================== Gurobi 嵌入 ========================
 
     def add_to_model(

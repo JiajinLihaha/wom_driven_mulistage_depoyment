@@ -4,6 +4,8 @@ AV多阶段部署+动态定价模型 — 参数配置
 集中管理所有模型超参数，方便统一调参。
 """
 
+import os
+
 # ==================== 网络参数 ====================
 N_REGIONS = 5          # 区域数量 N
 T_PERIODS = 32          # 每阶段时段数 T
@@ -15,7 +17,7 @@ C_LEASE_BASE = 150.0      # 基础租金（新租的一天租金，元/辆/天�
 LEASE_RENEWAL_RATE = 0.8  # 续租折扣率（续租价120，即 150 × 0.8）
 DAYS_PER_STAGE = 1.0      # 每阶段代表的运营天数
 # ==================== 车队参数 ====================
-E_GIVE = [15000, 150000, 7500, 7500, 7500, 7500]  # 各阶段外部投入 E_give^Z（元）
+E_GIVE = [15000, 15000, 7500, 7500, 7500, 7500]  # 各阶段外部投入 E_give^Z（元）
 # ==================== 定价参数 ====================
 P_MIN = 5.0             # 最低单价 P_min（元/时段）
 P_MAX = 15.0            # 最高单价 P_max（元/时段）
@@ -26,12 +28,17 @@ K_PRICE_LEVELS = 11      # 价格离散化水平数 K
 BETA_1 = -0.22           # 价格敏感系数 β₁（负值：价格↑ → 效用↓）
 BETA_2 = 0.05            # 口碑敏感系数 β₂
 BETA_3 = 0.6             #行程时间系数 β₃
-DELTA = 0.5             # Logit 尺度参数 δ
+DELTA = 1             # Logit 尺度参数 δ
+V_O = float(os.environ.get("V_O", "-1.0"))              # 其他平台效用 V^o（固定值，考虑竞争）
 
 
 # ==================== WOM 口碑参数 ====================
 LAMBDA_1 = 0.002         # 正反馈系数 λ₁（服务完成量）
 LAMBDA_2 = 0.003        # 负惩罚系数 λ₂（未满足需求）
+
+# ==================== 终端残值参数 ====================
+TERMINAL_WOM_VALUE = 1000.0   # 最后一个阶段每单位 WOM 的长期折算价值（你可以根据实际收益量级进行调整）
+TERMINAL_FLEET_VALUE = 0.0    # 最后一个阶段每辆车的长期折算价值（租赁模式车到期退回，一般为0）
 
 # ==================== Bass 扩散参数 ====================
 BASS_P = 0.03           # 创新系数 p
@@ -58,7 +65,7 @@ ALPHA_DECAY = "harmonic"     # 学习率衰减策略："harmonic" (α₀/n) 或 
 N_ADP_ITER = 30              # ADP 外层训练总迭代次数（仅 TRAINING_PHASES 为空时使用）
 VF_WARMUP_ITERS = 2          # VF 预热迭代次数：前 N 轮反向更新不嵌入下游 VF，避免不准确的 VF 传播噪声
 
-VF_INIT_CONSERVATIVE = 0.2    # 初始斜率保守因子：LP 估计偏乐观，乘以此系数抑制前几轮过度扩张
+VF_INIT_CONSERVATIVE = 0.5    # 初始斜率保守因子：LP 估计偏乐观，乘以此系数抑制前几轮过度扩张
 
 # ==================== 自适应断点参数 ====================
 # 逐阶段断点范围（贪心初始化后自动计算）
@@ -66,14 +73,14 @@ TARGET_INIT_SEG_WIDTH = 10         # 目标初始段宽度（辆），由此自�
 MIN_INIT_SEGMENTS = 5              # 最小初始分段数
 FLEET_RANGE_MULTIPLIER = 2.5      # 贪心车队 × 此倍数 = 断点上限
 MIN_FLEET_RANGE = 50               # 最小断点范围（防止初始阶段范围过小）
-HARD_MAX_FLEET = 200               # 绝对最大车队（动态扩展硬上限）
+HARD_MAX_FLEET = 400               # 绝对最大车队（动态扩展硬上限）
 RANGE_EXTEND_TRIGGER = 0.9         # 操作点超过 F_max 的此比例时触发扩展
 RANGE_EXTEND_SEGMENTS = 5          # 每次扩展追加的分段数
 
 # 曲率自适应断点细化
-ADAPTIVE_BP_SLOPE_THRESHOLD = 10.0  # 相邻段斜率差阈值（绝对值）
+ADAPTIVE_BP_SLOPE_THRESHOLD = 20.0  # 相邻段斜率差阈值（绝对值）
 ADAPTIVE_BP_MAX_SEGMENTS = 50      # 断点数上限
-ADAPTIVE_BP_MIN_WIDTH = 3.0        # 最小段宽（防止过度细分）
+ADAPTIVE_BP_MIN_WIDTH = 5.0        # 最小段宽（防止过度细分）
 
 # ==================== Family PWL VFA 参数 ====================
 N_WOM_BINS = 5  # WOM 区间数 M（阶段 1~4 的默认值；阶段 0 因 WOM 恒为 0 只有 1 个 bin）
@@ -92,5 +99,5 @@ WOM_BIN_EDGES_BY_STAGE = {
 
 # 分阶段训练配置（按顺序执行，每阶段覆盖 Gurobi 参数以加速前期训练）
 TRAINING_PHASES = [
-    {"label": "medium", "n_iter": 5, "time_limit": 600, "mip_gap": 0.01},
+    {"label": "medium", "n_iter": 10, "time_limit": 600, "mip_gap": 0.01},
 ]

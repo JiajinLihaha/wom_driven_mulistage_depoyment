@@ -9,7 +9,11 @@ Entry point: multi-stage rolling AEV deployment & dynamic pricing.
 from __future__ import annotations
 
 import os
+import sys
 import numpy as np
+
+# 强制将控制台标准输出设为 UTF-8，防止重定向到 log 文件时出现中文乱码
+sys.stdout.reconfigure(encoding='utf-8')
 
 from config import (
     N_STAGES, C_LEASE_BASE, LEASE_RENEWAL_RATE, E_GIVE,
@@ -155,7 +159,8 @@ def run_adp(tsen: TSEN, dm: DemandModel):
     print(f"AV 多阶段部署 — ADP 训练模式（共 {N_STAGES} 阶段）")
     print("=" * 60)
 
-    trainer = ADPTrainer(tsen, dm)
+    output_dir = os.environ.get("ADP_OUTPUT_DIR", "adp_results")
+    trainer = ADPTrainer(tsen, dm, output_dir=output_dir)
 
     # 1. 贪心初始化
     trainer.greedy_init()

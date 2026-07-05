@@ -32,6 +32,7 @@ from config import (
     BETA_2,
     BETA_3,
     DELTA,
+    V_O,
     FLOOR_EPSILON,
     MIP_GAP,
     LAMBDA_1,
@@ -91,20 +92,26 @@ class StageOptimizer:
         tau_by_key: Dict[ODKey, float],
         price_levels: np.ndarray,
         wom: float,
-    ) -> Tuple[Dict[ODKey, list[float]], Dict[ODKey, list[int]]]:
-        """预计算每个活跃 OD 在每个候选价格下的需求量。
+        v_o: float = V_O,
+    ) -> Tuple[Dict[ODKey, list[float]], Dict[ODKey, list[int]], Dict[ODKey, list[float]]]:
+        """预计算每个活跃 OD 在每个候选价格下的需求量和选择概率。
 
         对每个候选价格 p_k：
-          V_a_k = β₁·p_k·τ_ij + β₂·WOM    ← 效用函数（公式11）
-          P_k   = exp(δ·V_a_k)              ← MNL 选择概率
-          d_k   = UN_ijt · P_k              ← 期望需求量（公式13）
+          V_a_k = β₁·p_k·τ_ij + β₂·WOM + β₃·τ_ij  ← 本平台效用函数（公式11）
+          P_k   = exp(δ·V_a_k) / (exp(δ·V_a_k) + exp(δ·V^o))  ← 二项 Logit 选择概率
+          d_k   = UN_ijt · P_k                     ← 期望需求量（公式13）
+
+        Args:
+            v_o: 其他平台效用 V^o（固定值，考虑竞争）
 
         Returns:
             precomp_demand:       {(i,j,t): [d_0, ..., d_{K-1}]}  连续需求
             precomp_demand_floor: {(i,j,t): [⌊d_0⌋, ..., ⌊d_{K-1}⌋]}  整数需求
+            precomp_choice_prob:  {(i,j,t): [P_0, ..., P_{K-1}]}  选择概率
         """
         precomp_demand: Dict[ODKey, list[float]] = {}
         precomp_demand_floor: Dict[ODKey, list[int]] = {}
+        precomp_choice_prob: Dict[ODKey, list[float]] = {}
 
         for key in active_keys:
             i, j, t = key
@@ -112,17 +119,20 @@ class StageOptimizer:
             tau_ij = tau_by_key[key]
             demands = []
             demands_floor = []
+            probs = []
             for pk in price_levels:
-                V_a = BETA_1 * float(pk) * tau_ij + BETA_2 * wom + BETA_3*tau_ij
-                P_choice = math.exp(DELTA * V_a)
-                P_choice = max(0.01, min(P_choice, 1.0))  # 裁剪到 [0.01, 1]
+                V_a = BETA_1 * float(pk) * tau_ij + BETA_2 * wom + BETA_3 * tau_ij
+                P_choice = math.exp(DELTA * V_a) / (math.exp(DELTA * V_a) + math.exp(DELTA * v_o))
+                P_choice = max(0.01, min(P_choice, 0.99))
                 dk = cap * P_choice
                 demands.append(dk)
                 demands_floor.append(int(math.floor(dk)))
+                probs.append(P_choice)
             precomp_demand[key] = demands
             precomp_demand_floor[key] = demands_floor
+            precomp_choice_prob[key] = probs
 
-        return precomp_demand, precomp_demand_floor
+        return precomp_demand, precomp_demand_floor, precomp_choice_prob
 
     # ======================== 主求解方法（价格离散化版） ========================
 
@@ -133,6 +143,7 @@ class StageOptimizer:
         stage_vf: FamilyPWLValueFunction | None = None,
         gamma: float = 0.9,
         fixed_fleet: float | None = None,
+        wom_marginal_value: float = 0.0,
     ) -> dict | None:
         """求解单阶段运营利润最大化（价格离散化版本）。
 
@@ -187,9 +198,9 @@ class StageOptimizer:
 
         active_set = set(active_keys)
 
-        # ---- 预计算每个候选价格下的需求 ----
-        precomp_demand, precomp_demand_floor = self._precompute_demands(
-            active_keys, od_cap, tau_by_key, price_levels, wom
+        # ---- 预计算每个候选价格下的需求和选择概率 ----
+        precomp_demand, precomp_demand_floor, precomp_choice_prob = self._precompute_demands(
+            active_keys, od_cap, tau_by_key, price_levels, wom, V_O
         )
 
         # -------------------- Variables --------------------
@@ -364,7 +375,20 @@ class StageOptimizer:
                 mdl, fleet_size, wom, gamma, f"vf_s{self.stage}"
             )
 
-        mdl.setObjective(current_operating_profit - total_lease_cost + V_future, GRB.MAXIMIZE)
+        # ---- WOM 边际价值奖励（方案 B） ----
+        wom_reward = 0.0
+        if wom_marginal_value > 0.0:
+            sum_x = gp.quicksum(x[aid] for aid in self.tsen.service_arcs)
+            sum_w = gp.quicksum(
+                w[key[0], key[1], key[2], k]
+                for key in active_keys for k in range(K)
+            )
+            # WOM更新 = lambda1 * 满足量 - lambda2 * (总需求 - 满足量)
+            # delta_wom = LAMBDA_1 * sum_x - LAMBDA_2 * (sum_w - sum_x)
+            delta_wom = LAMBDA_1 * sum_x - LAMBDA_2 * (sum_w - sum_x)
+            wom_reward = wom_marginal_value * delta_wom
+
+        mdl.setObjective(current_operating_profit - total_lease_cost + V_future + wom_reward, GRB.MAXIMIZE)
 
         # -------------------- Solve --------------------
         mdl.update()
@@ -389,15 +413,27 @@ class StageOptimizer:
         od_sol = np.zeros_like(od_upper, dtype=float)
         od_floor_sol = np.zeros_like(od_upper, dtype=float)
 
+        # 计算加权平均选择概率（按服务量加权）
+        weighted_prob_sum = 0.0
+        total_served_for_prob = 0.0
+
         for i, j, t in active_keys:
             key = (i, j, t)
+            aid = service_arc_by_key[key]
+            served_flow = flows[aid]
             # 从 δ 选择变量中提取所选价格和对应需求
             for k in range(K):
                 if delta[i, j, t, k].X > 0.5:
                     prices[i, j, t] = float(price_levels[k])
                     od_sol[i, j, t] = precomp_demand[key][k]
                     od_floor_sol[i, j, t] = float(precomp_demand_floor[key][k])
+                    # 累加选择概率（按服务量加权）
+                    if served_flow > 1e-9:
+                        weighted_prob_sum += precomp_choice_prob[key][k] * served_flow
+                        total_served_for_prob += served_flow
                     break
+
+        avg_choice_prob = weighted_prob_sum / total_served_for_prob if total_served_for_prob > 1e-9 else 0.0
 
         status_map = {
             GRB.OPTIMAL: "OPTIMAL",
@@ -439,6 +475,8 @@ class StageOptimizer:
             "wom_post": wom_post_val,
             "total_served": total_served_val,
             "total_unmet": total_unmet_val,
+            # 选择概率
+            "avg_choice_prob": avg_choice_prob,
             # 租赁决策
             "r_new": int(round(r_new.X)),
             "r_cont": int(round(r_cont.X)),
@@ -516,8 +554,8 @@ class StageOptimizer:
         active_set = set(active_keys)
 
         # ---- 预计算需求 ----
-        precomp_demand, precomp_demand_floor = self._precompute_demands(
-            active_keys, od_cap, tau_by_key, price_levels, wom
+        precomp_demand, precomp_demand_floor, _precomp_prob = self._precompute_demands(
+            active_keys, od_cap, tau_by_key, price_levels, wom, V_O
         )
 
         # ---- 弧流变量（连续） ----

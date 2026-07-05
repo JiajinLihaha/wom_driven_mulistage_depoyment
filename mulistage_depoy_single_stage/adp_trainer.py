@@ -81,6 +81,7 @@ class StageRecord:
     total_unmet: float = 0.0
     total_demand: float = 0.0     # 总需求量（od 矩阵之和）
     avg_price: float = 0.0        # 加权平均定价（按服务量加权）
+    avg_choice_prob: float = 0.0  # 加权平均选择概率（按服务量加权）
     budget: float = 0.0
     status: str = ""
     mip_gap: float = 0.0
@@ -138,6 +139,7 @@ class ADPTrainer:
                     "阶段1需求,阶段2需求,阶段3需求,阶段4需求,阶段5需求,阶段6需求,"
                     "阶段1服务,阶段2服务,阶段3服务,阶段4服务,阶段5服务,阶段6服务,"
                     "阶段1未满足,阶段2未满足,阶段3未满足,阶段4未满足,阶段5未满足,阶段6未满足,"
+                    "阶段1选择概率,阶段2选择概率,阶段3选择概率,阶段4选择概率,阶段5选择概率,阶段6选择概率,"
                     "耗时(秒)\n")
         # 清空价值函数快照文件
         vf_path = os.path.join(self.output_dir, "value_functions.txt")
@@ -179,13 +181,14 @@ class ADPTrainer:
             f"总利润={total_profit:8.1f}  "
             f"车队={fleets}  WOM=[{', '.join(f'{w:.3f}' for w in woms)}]"
         )
-        header = f"  {'阶段':<6} | {'平均定价':>8} | {'总需求量':>8} | {'总服务量':>8} | {'未满足需求':>10} | {'运营利润':>10}"
+        header = f"  {'阶段':<6} | {'平均定价':>8} | {'选择概率':>8} | {'总需求量':>8} | {'总服务量':>8} | {'未满足需求':>10} | {'运营利润':>10}"
         print(header)
         print(f"  {'─' * len(header)}")
         for r in records:
             print(
                 f"  阶段{r.stage+1:<3} | "
                 f"{r.avg_price:>8.2f} | "
+                f"{r.avg_choice_prob:>7.1%} | "
                 f"{r.total_demand:>8.1f} | "
                 f"{r.total_served:>8.0f} | "
                 f"{r.total_unmet:>10.1f} | "
@@ -319,6 +322,25 @@ class ADPTrainer:
                 centers.append((bin_edges[omega - 1] + bin_edges[omega]) / 2.0)
         return centers
 
+    def _get_wom_marginal_value(self, stage_idx: int, wom: float, eval_f: float) -> float:
+        """估计在给定状态下的 WOM 边际价值。"""
+        if stage_idx >= self.n_stages - 1 or self.family_vfs[stage_idx] is None:
+            return 0.0
+        fvf = self.family_vfs[stage_idx]
+        omega = fvf.get_wom_bin(wom)
+        if omega >= len(fvf.fleet_vfs) - 1:
+            return 0.0
+        vf_curr = fvf.fleet_vfs[omega]
+        vf_next = fvf.fleet_vfs[omega + 1]
+        val_curr = vf_curr.evaluate(eval_f)
+        val_next = vf_next.evaluate(eval_f)
+        wom_centers = self._get_wom_centers(fvf.wom_bin_edges)
+        w_curr = wom_centers[omega]
+        w_next = wom_centers[omega + 1]
+        if w_next > w_curr:
+            return max(0.0, (val_next - val_curr) / (w_next - w_curr)) 
+        return 0.0
+
     def _compute_fleet_slopes_by_lp(
         self,
         stage_idx: int,
@@ -340,7 +362,7 @@ class ADPTrainer:
                 initial_budget=budget, prev_fleet=int(bp_val),  #NOTE:pre_fleet
             )
             obj = opt.solve_lp_relaxation(
-                od_upper=od_upper, wom=wom, fixed_fleet=bp_val
+                od_upper=od_upper, wom=wom
             )
             bp_objectives.append(obj)
 
@@ -364,14 +386,14 @@ class ADPTrainer:
 
     def _compute_fleet_slopes_by_milp(
         self,
-        stage_idx: int,
-        od_upper: np.ndarray,
-        wom: float,
-        budget: float,
-        fleet_bps: List[float],
-        operating_fleet: float,
-        current_slopes: List[float],
-        stage_vf=None,
+        stage_idx: int,              # z+1阶段：目标阶段索引，在阶段z+1求解MILP
+        od_upper: np.ndarray,        # z+1阶段：OD上界矩阵，根据stage_idx重建的需求
+        wom: float,                  # z阶段：进入阶段z时的口碑值（pre-decision WOM）
+        budget: float,               # z+1阶段：阶段z+1的预算约束
+        fleet_bps: List[float],      # z阶段：当前价值函数family_vfs[z]的车队断点
+        operating_fleet: float,      # z+1阶段：前向解在z+1阶段的车队规模（操作点）
+        current_slopes: List[float], # z阶段：当前价值函数family_vfs[z]的各段斜率
+        stage_vf=None,               # z+1阶段：阶段z+1的价值函数，嵌入到MILP中
     ) -> tuple:
         """通过 MILP 有限差分计算操作点附近的车队各段斜率。
 
@@ -419,18 +441,21 @@ class ADPTrainer:
             # 构建优化器（探测专用参数：短时间、宽精度）
             opt = StageOptimizer(
                 tsen=self.tsen,
-                stage=stage_idx,
-                initial_budget=budget,
-                prev_fleet=int(bp_val),       #NOTE:pre_fleet
-                time_limit=180,            # 探测用 180s
-                mip_gap_override=0.05,    # 精度放宽
+                stage=stage_idx,              # z+1阶段：在阶段z+1求解
+                initial_budget=budget,        # z+1阶段：阶段z+1的预算
+                prev_fleet=int(bp_val),       # z阶段：断点值，作为上阶段车队规模（固定车队决策）
+                time_limit=300,            # 探测用 300s
+                mip_gap_override=0.01,    # 精度放宽
             )
+            # 我们需要计算该WOM点的 marginal value 传给 solve
+            wom_marginal_value = self._get_wom_marginal_value(stage_idx, wom, bp_val)
+
             result = opt.solve(
-                od_upper=od_upper,
-                wom=wom,
-                fixed_fleet=bp_val,       # 固定车队规模
-                stage_vf=stage_vf,
-                gamma=GAMMA
+                od_upper=od_upper,                # z+1阶段：阶段z+1的OD需求上界矩阵
+                wom=wom,                          # z阶段：进入阶段z时的口碑值
+                stage_vf=stage_vf,                # z+1阶段：阶段z+1的价值函数
+                gamma=GAMMA,
+                wom_marginal_value=wom_marginal_value
             )
             if result is not None:
                 bp_profits[bp_idx] = result["objective"]
@@ -565,10 +590,16 @@ class ADPTrainer:
 
             optimizer = StageOptimizer(**opt_kwargs)
 
+            # 计算 WOM 的 marginal value
+            wom_marginal_value = 0.0
+            if use_vf:
+                wom_marginal_value = self._get_wom_marginal_value(stage, dm.wom, F_prev)
+
             # 决定是否嵌入 VF
             solve_kwargs = {
                 "od_upper": od_upper,
                 "wom": dm.wom,
+                "wom_marginal_value": wom_marginal_value,
             }
             if use_vf:
                 solve_kwargs["gamma"] = GAMMA
@@ -592,7 +623,7 @@ class ADPTrainer:
                 if served <= 1e-9:
                     continue
                 arc = self.tsen.arcs[aid]
-                weighted_price_total += result["prices"][arc.origin, arc.dest, arc.time_start] * served
+                weighted_price_total += result["prices"][arc.origin, arc.dest, arc.time_start] * served   #单位时间定价
             avg_price = weighted_price_total / result["total_served"] if result["total_served"] > 1e-9 else 0.0
             total_demand = float(np.sum(result["od"]))
 
@@ -613,14 +644,15 @@ class ADPTrainer:
                 total_unmet=result["total_unmet"],
                 total_demand=total_demand,
                 avg_price=avg_price,
+                avg_choice_prob=result.get("avg_choice_prob", 0.0),
                 budget=budget,
                 status=result["status"],
                 mip_gap=result["mip_gap"],
                 solve_time=result["solve_time_sec"],
                 prices=result["prices"],              # 定价矩阵
                 od=result["od"],                       # 需求矩阵
-                r_new=result.get("r_new", 0),
-                r_cont=result.get("r_cont", 0),
+                r_new=result.get("r_new", 0),          # 新增车辆数
+                r_cont=result.get("r_cont", 0),         # 续租车辆数
                 total_lease_cost=result.get("total_lease_cost", 0.0),
             )
             records.append(rec)
@@ -630,10 +662,9 @@ class ADPTrainer:
 
             if stage < self.n_stages - 1:
                 e_give_next = float(E_GIVE[stage + 1]) if (stage + 1) < len(E_GIVE) else 0.0
-                # current_profit = revenue - move_cost - C_V*fleet_size，已包含全部车队持有成本
-                # 不需要再额外扣除 C_V * delta_F（否则新增车辆成本会被重复扣除）
+                
                 budget_old = budget
-                budget = budget + result["current_profit"] + e_give_next  # NOTE: 
+                budget = budget + result["current_profit"] + e_give_next  # NOTE: 当前阶段运营利润 + 新增预算
                 print(f"  [{label}] 阶段{stage+1}→{stage+2}: "
                       f"budget {budget_old:.1f} + profit {result['current_profit']:.1f} "
                       f"+ E_give {e_give_next:.1f} = {budget:.1f}")
@@ -666,7 +697,8 @@ class ADPTrainer:
 
             # ---- 确定当前 WOM 区间 ----
             # 使用进入阶段 z 时的 pre-decision WOM（与前向求解嵌入 VF 时一致）
-            wom_pre = float(rec_curr.wom_pre)  # 进入阶段 z 时的 WOM
+            wom_pre = float(rec_curr.wom_pre)  # 阶段 z 的 WOM：用于确定价值函数区间
+            wom_for_milp = float(rec_next.wom_pre)  # 阶段 z+1 的 WOM：用于 MILP 求解
             omega = fvf.get_wom_bin(wom_pre)
             active_vf = fvf.fleet_vfs[omega]
 
@@ -680,7 +712,7 @@ class ADPTrainer:
             od_upper = dm.UN.copy()
 
             budget = rec_next.budget
-            greedy_fleet = float(rec_next.fleet_size)
+            greedy_fleet = float(rec_curr.fleet_size)  # 使用阶段 z 的车队规模作为操作点
 
             # ---- 车队维度：MILP 有限差分估计分段边际 ----
             if use_downstream_vf:
@@ -688,7 +720,7 @@ class ADPTrainer:
             else:
                 next_stage_vf = None
             fleet_marginals, updated_mask = self._compute_fleet_slopes_by_milp(
-                stage_idx, od_upper, wom_pre, budget,
+                stage_idx, od_upper, wom_for_milp, budget,
                 list(active_vf.breakpoints),
                 operating_fleet=greedy_fleet,
                 current_slopes=list(active_vf.slopes),
@@ -793,6 +825,7 @@ class ADPTrainer:
             demands = [r.total_demand for r in log.stage_records]
             serveds = [r.total_served for r in log.stage_records]
             unmets = [r.total_unmet for r in log.stage_records]
+            choice_probs = [r.avg_choice_prob for r in log.stage_records]
             # 补齐到 n_stages 长度
             while len(profits) < self.n_stages:
                 profits.append(0.0)
@@ -800,6 +833,7 @@ class ADPTrainer:
                 demands.append(0.0)
                 serveds.append(0.0)
                 unmets.append(0.0)
+                choice_probs.append(0.0)
             f.write(
                 f"{log.iteration},{log.phase_label},"
                 f"{log.total_profit:.2f},"
@@ -808,6 +842,7 @@ class ADPTrainer:
                 f"{','.join(f'{d:.1f}' for d in demands)},"
                 f"{','.join(f'{s:.0f}' for s in serveds)},"
                 f"{','.join(f'{u:.1f}' for u in unmets)},"
+                f"{','.join(f'{cp:.4f}' for cp in choice_probs)},"
                 f"{log.wall_time:.1f}\n"
             )
 
@@ -878,13 +913,14 @@ class ADPTrainer:
             f"耗时={wall_time:.1f}s"
         )
         # 各阶段运营指标明细表
-        header = f"  {'阶段':<6} | {'平均定价':>8} | {'总需求量':>8} | {'总服务量':>8} | {'未满足需求':>10} | {'运营利润':>10}"
+        header = f"  {'阶段':<6} | {'平均定价':>8} | {'选择概率':>8} | {'总需求量':>8} | {'总服务量':>8} | {'未满足需求':>10} | {'运营利润':>10}"
         print(header)
         print(f"  {'─' * len(header)}")
         for r in records:
             print(
                 f"  阶段{r.stage+1:<3} | "
                 f"{r.avg_price:>8.2f} | "
+                f"{r.avg_choice_prob:>7.1%} | "
                 f"{r.total_demand:>8.1f} | "
                 f"{r.total_served:>8.0f} | "
                 f"{r.total_unmet:>10.1f} | "
@@ -902,6 +938,7 @@ class ADPTrainer:
             ("累计车队 F", [f"{r.fleet_size}" for r in records]),
             ("新增车辆 dF", [f"{r.delta_fleet}" for r in records]),
             ("平均定价", [f"{r.avg_price:.2f}" for r in records]),
+            ("选择概率", [f"{r.avg_choice_prob:.1%}" for r in records]),
             ("总需求量", [f"{r.total_demand:.1f}" for r in records]),
             ("WOM(决策后)", [f"{r.wom_post:.4f}" for r in records]),
             ("总服务量", [f"{r.total_served:.0f}" for r in records]),
