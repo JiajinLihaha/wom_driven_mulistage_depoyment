@@ -208,7 +208,7 @@ def main():
         if ADP_ENABLED:
             os.environ["ADP_FILE_PREFIX"] = "test_adp"
         else:
-            os.environ["ADP_FILE_PREFIX"] = "test"
+            os.environ["ADP_FILE_PREFIX"] = "test_greedy"
 
     # ==================== 日志重定向 ====================
     setup_log_redirect()

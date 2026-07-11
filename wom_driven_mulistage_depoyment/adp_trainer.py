@@ -130,19 +130,8 @@ class ADPTrainer:
         # 贪心基准解（用于初始化和对比）
         self.greedy_records: Optional[List[StageRecord]] = None
 
-        # 初始化输出目录和日志文件表头
+        # 初始化输出目录
         os.makedirs(self.output_dir, exist_ok=True)
-        log_filename = f"{self.file_prefix}_training_log.txt" if self.file_prefix else "training_log.txt"
-        log_path = os.path.join(self.output_dir, log_filename)
-        with open(log_path, "w", encoding="utf-8") as f:
-            f.write("迭代,阶段,总利润,"
-                    "阶段1利润,阶段2利润,阶段3利润,阶段4利润,阶段5利润,阶段6利润,"
-                    "阶段1均价,阶段2均价,阶段3均价,阶段4均价,阶段5均价,阶段6均价,"
-                    "阶段1需求,阶段2需求,阶段3需求,阶段4需求,阶段5需求,阶段6需求,"
-                    "阶段1服务,阶段2服务,阶段3服务,阶段4服务,阶段5服务,阶段6服务,"
-                    "阶段1未满足,阶段2未满足,阶段3未满足,阶段4未满足,阶段5未满足,阶段6未满足,"
-                    "阶段1选择概率,阶段2选择概率,阶段3选择概率,阶段4选择概率,阶段5选择概率,阶段6选择概率,"
-                    "耗时(秒)\n")
         # 清空价值函数快照文件
         vf_filename = f"{self.file_prefix}_value_functions.txt" if self.file_prefix else "value_functions.txt"
         vf_path = os.path.join(self.output_dir, vf_filename)
@@ -845,16 +834,20 @@ class ADPTrainer:
     # ======================== 增量保存 ========================
 
     def _append_iteration_log(self, log: IterationLog):
-        """追加单条迭代日志到 training_log.txt（每次迭代后调用）。"""
-        log_filename = f"{self.file_prefix}_training_log.txt" if self.file_prefix else "training_log.txt"
+        """保存所有迭代日志到 training_log.xlsx（每次迭代后调用覆盖保存）。"""
+        import pandas as pd
+        
+        log_filename = f"{self.file_prefix}_training_log.xlsx" if self.file_prefix else "training_log.xlsx"
         log_path = os.path.join(self.output_dir, log_filename)
-        with open(log_path, "a", encoding="utf-8") as f:
-            profits = [r.objective for r in log.stage_records]
-            avg_prices = [r.avg_price for r in log.stage_records]
-            demands = [r.total_demand for r in log.stage_records]
-            serveds = [r.total_served for r in log.stage_records]
-            unmets = [r.total_unmet for r in log.stage_records]
-            choice_probs = [r.avg_choice_prob for r in log.stage_records]
+        
+        data = []
+        for l in self.iteration_logs:
+            profits = [r.objective for r in l.stage_records]
+            avg_prices = [r.avg_price for r in l.stage_records]
+            demands = [r.total_demand for r in l.stage_records]
+            serveds = [r.total_served for r in l.stage_records]
+            unmets = [r.total_unmet for r in l.stage_records]
+            choice_probs = [r.avg_choice_prob for r in l.stage_records]
             # 补齐到 n_stages 长度
             while len(profits) < self.n_stages:
                 profits.append(0.0)
@@ -863,17 +856,25 @@ class ADPTrainer:
                 serveds.append(0.0)
                 unmets.append(0.0)
                 choice_probs.append(0.0)
-            f.write(
-                f"{log.iteration},{log.phase_label},"
-                f"{log.total_profit:.2f},"
-                f"{','.join(f'{p:.2f}' for p in profits)},"
-                f"{','.join(f'{p:.2f}' for p in avg_prices)},"
-                f"{','.join(f'{d:.1f}' for d in demands)},"
-                f"{','.join(f'{s:.0f}' for s in serveds)},"
-                f"{','.join(f'{u:.1f}' for u in unmets)},"
-                f"{','.join(f'{cp:.4f}' for cp in choice_probs)},"
-                f"{log.wall_time:.1f}\n"
-            )
+                
+            row = [l.iteration, l.phase_label, l.total_profit] + \
+                  profits + avg_prices + demands + serveds + unmets + choice_probs + \
+                  [l.wall_time]
+            data.append(row)
+            
+        columns = [
+            "迭代", "阶段", "总利润",
+            "阶段1利润", "阶段2利润", "阶段3利润", "阶段4利润", "阶段5利润", "阶段6利润",
+            "阶段1均价", "阶段2均价", "阶段3均价", "阶段4均价", "阶段5均价", "阶段6均价",
+            "阶段1需求", "阶段2需求", "阶段3需求", "阶段4需求", "阶段5需求", "阶段6需求",
+            "阶段1服务", "阶段2服务", "阶段3服务", "阶段4服务", "阶段5服务", "阶段6服务",
+            "阶段1未满足", "阶段2未满足", "阶段3未满足", "阶段4未满足", "阶段5未满足", "阶段6未满足",
+            "阶段1选择概率", "阶段2选择概率", "阶段3选择概率", "阶段4选择概率", "阶段5选择概率", "阶段6选择概率",
+            "耗时(秒)"
+        ]
+        
+        df = pd.DataFrame(data, columns=columns)
+        df.to_excel(log_path, index=False)
 
     def _save_vf_snapshot(self, iteration: int, phase_label: str):
         """追加当前迭代的价值函数斜率快照到 value_functions.txt。"""
@@ -902,7 +903,7 @@ class ADPTrainer:
     def save_results(self):
         """保存最终价值函数（训练结束后调用）。
 
-        注意：training_log.txt 和 value_functions.txt 已在每次迭代后增量写入，
+        注意：training_log.xlsx 和 value_functions.txt 已在每次迭代后写入，
         此方法额外保存一份最终价值函数的独立文件，方便快速查看最终结果。
         """
         final_vf_filename = f"{self.file_prefix}_value_functions_final.txt" if self.file_prefix else "value_functions_final.txt"
