@@ -1,0 +1,6 @@
+# Reference environment: 64-bit CPython 3.11.13. A separately licensed
+# Gurobi installation capable of two concurrent large MILPs is required.
+gurobipy==13.0.1
+numpy==1.26.4
+pandas==2.3.3
+openpyxl==3.1.5

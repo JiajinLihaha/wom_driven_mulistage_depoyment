@@ -1,0 +1,7 @@
+training_phase,model,calls,milp_share_percent,computation_time_min,time_share_percent
+Initial greedy trajectory,MILP,12,0.330943,1.683067,0.211532
+Forward passes,MILP,156,4.302261,29.762767,3.740658
+Calibration A (greedy rollouts),MILP,1430,39.437397,325.818867,40.949721
+Calibration B (value-function rollouts),MILP,1612,44.456702,359.023217,45.122926
+Local updates,MILP,416,11.472697,79.367967,9.975162
+Total,MILP,3626,100,795.655883,100

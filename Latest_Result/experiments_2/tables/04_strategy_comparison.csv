@@ -1,0 +1,4 @@
+﻿from_scenario,to_scenario,actual_profit_difference_yuan,profit_difference_fraction,same_capital,same_WOM,same_competitor_price,service_rate_difference_pp,total_credit_draw_difference_yuan,final_cash_difference_yuan,remaining_credit_difference_yuan,total_rent_difference_yuan,interpretation
+GREEDY,ADP_CURVE,57409871.17499871,2.202762879766272,True,True,True,30.82383011287749,9050624.549999144,66460495.72499786,-9050624.549999144,112930200.0,差额均为后者减前者，利润相对变化以先列策略的利润绝对值为分母
+ADP_CURVE,BASE,3556677.824999228,0.04260895840455706,True,True,True,0.3395215604848012,1065363.749999918,4622041.574999124,-1065363.7499999218,4617000.0,差额均为后者减前者，利润相对变化以先列策略的利润绝对值为分母
+GREEDY,BASE,60966548.999997936,2.3392292700898922,True,True,True,31.163351673362293,10115988.299999062,71082537.29999699,-10115988.299999066,117547200.0,差额均为后者减前者，利润相对变化以先列策略的利润绝对值为分母

@@ -1,0 +1,201 @@
+{
+  "release": "sensitivity13_20261204",
+  "scenarios": [
+    {
+      "id": "BASE",
+      "credit_yuan": 30000000,
+      "price": 10,
+      "threshold_pct": 85,
+      "lambda_1": 3,
+      "lambda_2": 17
+    },
+    {
+      "id": "C100",
+      "credit_yuan": 1000000,
+      "price": 10,
+      "threshold_pct": 85,
+      "lambda_1": 3,
+      "lambda_2": 17
+    },
+    {
+      "id": "C500",
+      "credit_yuan": 5000000,
+      "price": 10,
+      "threshold_pct": 85,
+      "lambda_1": 3,
+      "lambda_2": 17
+    },
+    {
+      "id": "C1000",
+      "credit_yuan": 10000000,
+      "price": 10,
+      "threshold_pct": 85,
+      "lambda_1": 3,
+      "lambda_2": 17
+    },
+    {
+      "id": "C2000",
+      "credit_yuan": 20000000,
+      "price": 10,
+      "threshold_pct": 85,
+      "lambda_1": 3,
+      "lambda_2": 17
+    },
+    {
+      "id": "P6",
+      "credit_yuan": 30000000,
+      "price": 6,
+      "threshold_pct": 85,
+      "lambda_1": 3,
+      "lambda_2": 17
+    },
+    {
+      "id": "P8",
+      "credit_yuan": 30000000,
+      "price": 8,
+      "threshold_pct": 85,
+      "lambda_1": 3,
+      "lambda_2": 17
+    },
+    {
+      "id": "P12",
+      "credit_yuan": 30000000,
+      "price": 12,
+      "threshold_pct": 85,
+      "lambda_1": 3,
+      "lambda_2": 17
+    },
+    {
+      "id": "P14",
+      "credit_yuan": 30000000,
+      "price": 14,
+      "threshold_pct": 85,
+      "lambda_1": 3,
+      "lambda_2": 17
+    },
+    {
+      "id": "T75",
+      "credit_yuan": 30000000,
+      "price": 10,
+      "threshold_pct": 75,
+      "lambda_1": 5,
+      "lambda_2": 15
+    },
+    {
+      "id": "T80",
+      "credit_yuan": 30000000,
+      "price": 10,
+      "threshold_pct": 80,
+      "lambda_1": 4,
+      "lambda_2": 16
+    },
+    {
+      "id": "T90",
+      "credit_yuan": 30000000,
+      "price": 10,
+      "threshold_pct": 90,
+      "lambda_1": 2,
+      "lambda_2": 18
+    },
+    {
+      "id": "T95",
+      "credit_yuan": 30000000,
+      "price": 10,
+      "threshold_pct": 95,
+      "lambda_1": 1,
+      "lambda_2": 19
+    }
+  ],
+  "tables": {
+    "credit": [
+      {
+        "value": 100,
+        "scenario": "C100"
+      },
+      {
+        "value": 500,
+        "scenario": "C500"
+      },
+      {
+        "value": 1000,
+        "scenario": "C1000"
+      },
+      {
+        "value": 2000,
+        "scenario": "C2000"
+      },
+      {
+        "value": 3000,
+        "scenario": "BASE"
+      }
+    ],
+    "price": [
+      {
+        "value": 6,
+        "scenario": "P6"
+      },
+      {
+        "value": 8,
+        "scenario": "P8"
+      },
+      {
+        "value": 10,
+        "scenario": "BASE"
+      },
+      {
+        "value": 12,
+        "scenario": "P12"
+      },
+      {
+        "value": 14,
+        "scenario": "P14"
+      }
+    ],
+    "threshold": [
+      {
+        "value": 75,
+        "scenario": "T75"
+      },
+      {
+        "value": 80,
+        "scenario": "T80"
+      },
+      {
+        "value": 85,
+        "scenario": "BASE"
+      },
+      {
+        "value": 90,
+        "scenario": "T90"
+      },
+      {
+        "value": 95,
+        "scenario": "T95"
+      }
+    ]
+  },
+  "units": {
+    "credit_yuan": "元",
+    "credit_table": "万元",
+    "price": "元/15分钟",
+    "threshold_pct": "%"
+  },
+  "model": {
+    "variant": "single_demand",
+    "wom_feedback_enabled": true,
+    "wom_index": false,
+    "n_stages": 12,
+    "days_per_stage": 90,
+    "regional_daily_fleet_balance": "regional_start_end_equal_v1",
+    "financing": "lease_upfront_no_interest_v1",
+    "actual_profit_reporting": "undiscounted_stage_sum_v1",
+    "training_gamma": 0.99,
+    "mip_gap_forward": 0.005,
+    "mip_gap_rollout": 0.01,
+    "stage_time_limit_seconds": null,
+    "adp_profit_plateau_relative_tolerance": 0.005,
+    "adp_consecutive_changes": 2,
+    "adp_max_iterations": 30,
+    "data_sha256": "17bdefdb7caa00d2242821b66b9a483fa9ef7d7b3d22761cdf8452614dafdc44"
+  }
+}

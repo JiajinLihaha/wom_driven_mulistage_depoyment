@@ -1,0 +1,3 @@
+﻿from_scenario,to_scenario,comparison,same_credit,from_credit_yuan,to_credit_yuan,profit_difference_yuan,profit_difference_wan,profit_change_fraction,service_rate_difference_pp
+FIX_ON,ADP_ON,cross_method_descriptive,False,80000000,30000000,29465701.20000556,2946.570120000556,0.511881567478219,4.20645906625613
+FIX_OFF,ADP_OFF,cross_method_descriptive,False,80000000,30000000,24714650.250004336,2471.465025000434,0.47813938850361204,9.018305607999189

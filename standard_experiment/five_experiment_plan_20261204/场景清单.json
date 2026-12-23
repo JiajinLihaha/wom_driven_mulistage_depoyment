@@ -1,0 +1,338 @@
+{
+  "status": "experiments_1_2_3_4_complete_5_see_release_manifest",
+  "as_of": "2026-12-15",
+  "units": {
+    "credit": "万元",
+    "competitor_price": "元/15分钟",
+    "feedback_threshold": "%"
+  },
+  "common": {
+    "planning_quarters": 12,
+    "reporting_quarters": 12,
+    "days_per_quarter": 90,
+    "demand_total": 280001,
+    "demand_matrix_sha256": "17bdefdb7caa00d2242821b66b9a483fa9ef7d7b3d22761cdf8452614dafdc44",
+    "regional_day_start_end_equal": true,
+    "adp_vfa_version": "shared_rollout_v5_stop_0p5pct_20261204",
+    "adp_profit_plateau_relative_tolerance": 0.005,
+    "adp_profit_plateau_consecutive_changes": 2,
+    "adp_stage_milp": {
+      "forward_relative_mip_gap": 0.005,
+      "forward_time_limit_seconds": null,
+      "rollout_relative_mip_gap": 0.01,
+      "rollout_time_limit_seconds": null
+    },
+    "financing": "lease_upfront_no_interest_v1",
+    "profit": "undiscounted_stage_sum_v1",
+    "training_gamma": 0.99
+  },
+  "scenario_defaults": {
+    "method": "single_curve_plus_next_quarter_demand",
+    "market_wom": true,
+    "threshold_percent": 85,
+    "feedback_served": 3,
+    "feedback_unmet": 17,
+    "credit_wan_yuan": 3000,
+    "competitor_price_yuan_per_15min": 10
+  },
+  "merge_rule": "将每项 overrides 覆盖在 scenario_defaults 上；market_wom=false 时所列阈值和系数不生效。固定搜索与贪心均不使用价值函数或显式口碑奖励。",
+  "tasks": [
+    {
+      "id": "BASE",
+      "type": "adp",
+      "overrides": {}
+    },
+    {
+      "id": "ADP_CURVE",
+      "type": "adp",
+      "overrides": {
+        "method": "single_curve_only"
+      }
+    },
+    {
+      "id": "ADP_OFF",
+      "type": "adp",
+      "overrides": {
+        "method": "single_curve_only",
+        "market_wom": false
+      }
+    },
+    {
+      "id": "FIX_ON",
+      "type": "fixed_search",
+      "overrides": {
+        "method": "fixed_fleet_myopic_pricing",
+        "credit_wan_yuan": 8000
+      }
+    },
+    {
+      "id": "FIX_OFF",
+      "type": "fixed_search",
+      "overrides": {
+        "method": "fixed_fleet_myopic_pricing",
+        "market_wom": false,
+        "credit_wan_yuan": 8000
+      }
+    },
+    {
+      "id": "C400",
+      "type": "adp",
+      "overrides": {
+        "credit_wan_yuan": 400
+      }
+    },
+    {
+      "id": "C600",
+      "type": "adp",
+      "overrides": {
+        "credit_wan_yuan": 600
+      }
+    },
+    {
+      "id": "C800",
+      "type": "adp",
+      "overrides": {
+        "credit_wan_yuan": 800
+      }
+    },
+    {
+      "id": "C1000",
+      "type": "adp",
+      "overrides": {
+        "credit_wan_yuan": 1000
+      }
+    },
+    {
+      "id": "C1200",
+      "type": "adp",
+      "overrides": {
+        "credit_wan_yuan": 1200
+      }
+    },
+    {
+      "id": "P6",
+      "type": "adp",
+      "overrides": {
+        "competitor_price_yuan_per_15min": 6
+      }
+    },
+    {
+      "id": "P8",
+      "type": "adp",
+      "overrides": {
+        "competitor_price_yuan_per_15min": 8
+      }
+    },
+    {
+      "id": "P12",
+      "type": "adp",
+      "overrides": {
+        "competitor_price_yuan_per_15min": 12
+      }
+    },
+    {
+      "id": "P14",
+      "type": "adp",
+      "overrides": {
+        "competitor_price_yuan_per_15min": 14
+      }
+    },
+    {
+      "id": "T75",
+      "type": "adp",
+      "overrides": {
+        "credit_wan_yuan": 2000,
+        "threshold_percent": 75,
+        "feedback_served": 5,
+        "feedback_unmet": 15
+      }
+    },
+    {
+      "id": "T80",
+      "type": "adp",
+      "overrides": {
+        "credit_wan_yuan": 2000,
+        "threshold_percent": 80,
+        "feedback_served": 4,
+        "feedback_unmet": 16
+      }
+    },
+    {
+      "id": "T90",
+      "type": "adp",
+      "overrides": {
+        "credit_wan_yuan": 1200,
+        "threshold_percent": 90,
+        "feedback_served": 2,
+        "feedback_unmet": 18
+      }
+    },
+    {
+      "id": "T95",
+      "type": "adp",
+      "overrides": {
+        "credit_wan_yuan": 1200,
+        "threshold_percent": 95,
+        "feedback_served": 1,
+        "feedback_unmet": 19
+      }
+    }
+  ],
+  "derived_results": [
+    {
+      "id": "GREEDY",
+      "source_task": "BASE",
+      "phase": "greedy_init",
+      "iteration": 0,
+      "quarters": 12,
+      "method": "myopic",
+      "extra_training": false
+    },
+    {
+      "id": "T85",
+      "source_task": "BASE",
+      "source_path": "ParaTestResult/vfs261204_w85_q1_gap_stop0p5/g5",
+      "source_records": "run_stage_records.json#final_selected",
+      "phase": "train",
+      "iteration": 6,
+      "quarters": 12,
+      "reuse_unchanged": true,
+      "extra_training": false
+    }
+  ],
+  "experiment_rows": {
+    "1": [
+      "BASE",
+      "FIX_ON",
+      "ADP_OFF",
+      "FIX_OFF"
+    ],
+    "2": [
+      "GREEDY",
+      "ADP_CURVE",
+      "BASE"
+    ],
+    "3": [
+      "C400",
+      "C600",
+      "C800",
+      "C1000",
+      "C1200"
+    ],
+    "4": [
+      "P6",
+      "P8",
+      "BASE",
+      "P12",
+      "P14"
+    ],
+    "5": [
+      "T75",
+      "T80",
+      "T85",
+      "T90",
+      "T95"
+    ]
+  },
+  "counts": {
+    "report_rows": 22,
+    "distinct_results": 19,
+    "adp_training_tasks": 16,
+    "fixed_fleet_search_tasks": 2,
+    "standalone_greedy_tasks": 0,
+    "total_tasks": 18,
+    "external_executions_if_run_from_scratch": 4,
+    "all_executions_if_run_from_scratch": 18,
+    "local_baseline_and_deployment_executions": 5,
+    "local_credit_executions_if_run_from_scratch": 5,
+    "local_threshold_executions_if_run_from_scratch": 4,
+    "local_executions_if_run_from_scratch": 14
+  },
+  "base_source_by_experiment": {
+    "1": "本机 vfs261204_w85_q1_gap_stop0p5/g5",
+    "2": "本机 vfs261204_w85_q1_gap_stop0p5/g5",
+    "3": null,
+    "4": "本机 vfs261204_w85_q1_gap_stop0p5/g5（实验 1 的 ADP_ON，实验 4 标为 P10）",
+    "5": "本机 vfs261204_w85_q1_gap_stop0p5/g5（与实验 1 的 ADP_ON、实验 2 的 BASE、实验 4 的 P10 相同，实验 5 标为 T85）"
+  },
+  "local_credit": {
+    "batch": "ParaTestResult/cr261206",
+    "authorized_task_ids": [
+      "C400",
+      "C600",
+      "C800",
+      "C1000",
+      "C1200"
+    ],
+    "supplemental_reference_only": {
+      "task": "BASE",
+      "source": "ParaTestResult/vfs261204_w85_q1_gap_stop0p5/g5",
+      "credit_wan_yuan": 3000,
+      "extra_training": false,
+      "in_five_rows": false
+    },
+    "archive": "Latest_Result/experiments_3",
+    "status": "completed",
+    "report_interval_hours": null
+  },
+  "local_threshold": {
+    "selection_id": "wt261215_selection",
+    "updated_task_ids": ["T75", "T80"],
+    "reused_rows": ["T85", "T90", "T95"],
+    "source_by_row": {
+      "T75": "ParaTestResult/wt261214/T75",
+      "T80": "ParaTestResult/wt261214/T80",
+      "T85": "ParaTestResult/vfs261204_w85_q1_gap_stop0p5/g5",
+      "T90": "ParaTestResult/wt261207/T90",
+      "T95": "ParaTestResult/wt261207/T95"
+    },
+    "reference_row": "T85",
+    "reference_task": "BASE",
+    "reference_source": "ParaTestResult/vfs261204_w85_q1_gap_stop0p5/g5",
+    "reference_credit_wan_yuan": 3000,
+    "same_credit_limit": false,
+    "summary_displays_credit": false,
+    "comparison_note": "T75 与 T80、T90 与 T95 各自可作同额度比较。跨额度差异不能单独归因于阈值。汇总表省略额度列，说明与原始记录保留真实额度。",
+    "competitor_price_yuan_per_15min": 10,
+    "report_interval_hours": null,
+    "archive": "Latest_Result/experiments_5",
+    "verification": "Latest_Result/experiments_5/provenance/verification.json",
+    "release_manifest": "Latest_Result/experiments_5/provenance/release_manifest.json",
+    "prior_archive_after_verified_publication": "validation/wt261215_selection/previous_wt261207",
+    "rerun_history": {
+      "batch": "ParaTestResult/wt261214",
+      "authorized_task_ids": ["T75", "T80", "T90", "T95"],
+      "training_credit_wan_yuan": 2000,
+      "max_parallel": 2,
+      "cancelled_by_request": ["T90", "T95"],
+      "all_completed": false,
+      "training_status_source": "ParaTestResult/wt261214/batch_exit.json#all_completed"
+    }
+  },
+  "external_work": {
+    "experiments": [
+      4
+    ],
+    "current_required_scenarios": [
+      "P6",
+      "P8",
+      "P12",
+      "P14"
+    ],
+    "remaining_count_known": true,
+    "remaining_count": 0,
+    "archive": "Latest_Result/experiments_4",
+    "reference_row": "P10",
+    "reference_task": "BASE",
+    "reference_source": "Latest_Result/experiments_1/provenance/selected_policy_sources.json#ADP_ON",
+    "returned_run_id": "20261204T153630Z_e82b34ba"
+  },
+  "historical_external_packages": {
+    "last_delivered": "AEV_Sensitivity_13_credit_v2",
+    "previously_delivered": "AEV_Sensitivity_13",
+    "unchanged_on_disk": true,
+    "may_include_credits_outside_current_local_table": true,
+    "historical_threshold_credit_wan_yuan": 3000,
+    "eligible_for_current_experiment_5": false
+  }
+}
